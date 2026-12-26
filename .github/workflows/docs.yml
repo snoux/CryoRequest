@@ -6,7 +6,9 @@ on:
       - main  # 每次推送到 main 分支时触发
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 jobs:
   build-docs:
@@ -19,24 +21,32 @@ jobs:
       - name: Build DocC Archive
         run: |
           xcodebuild docbuild \
-            -scheme CryoNet \
+            -scheme CryoRequest \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .derivedData
 
       - name: Transform DocC for GitHub Pages
         run: |
-          DOC_ARCHIVE=$(find .derivedData -type d -name 'CryoNet.doccarchive' | head -n 1)
+          DOC_ARCHIVE=$(find .derivedData -type d -name 'CryoRequest.doccarchive' | head -n 1)
           if [ -z "$DOC_ARCHIVE" ]; then
-            echo "CryoNet.doccarchive not found"
+            echo "CryoRequest.doccarchive not found"
             exit 1
           fi
           xcrun docc process-archive transform-for-static-hosting \
             "$DOC_ARCHIVE" \
             --output-path ./docs \
-            --hosting-base-path CryoNet
+            --hosting-base-path CryoRequest
 
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v3
+      - uses: actions/upload-pages-artifact@v3
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs
+          path: ./docs
+
+  deploy:
+    needs: build-docs
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

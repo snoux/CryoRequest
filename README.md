@@ -1,1090 +1,673 @@
-# CryoNet
+# CryoRequest
 
-基于 Alamofire + SwiftyJSON 的 Swift 网络层封装，适用于 iOS/macOS/tvOS/watchOS。
+**2.0.0 正式版** · Swift 网络请求库，基于 Alamofire 和 SwiftyJSON。2.0 系列由开发者借助 AI 迭代升级。
 
-## 2.0.0 预发布
+用 `CryoEndpoint` 定义接口，用 `API.request(...)` 发送请求，最后用 `.model(...)` 或 `.models(...)` 读取结果。`API` 是示例中的客户端变量名。
 
-[完整文档](https://github.com/snoux/CryoNet/blob/2.0.0/README.md) · [登录会话与迁移](https://github.com/snoux/CryoNet/blob/2.0.0/README.md#登录会话) · [发布说明](https://github.com/snoux/CryoNet/releases/tag/2.0.0) · [1.0.4 正式版](https://github.com/snoux/CryoNet/tree/1.0.4)
-
-2.0.0 支持 iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。通过 SwiftPM 选择精确版本 `2.0.0`，即可使用登录会话、SSE 实时订阅与统一错误处理。
-
-### 登录会话快速接入（2.0.0）
-
-在主执行器创建并持有会话，网络客户端和界面使用同一份状态。以下示例将原始 Token 保存到钥匙串，启动时自动恢复。
-
-```swift
-import CryoNet
-
-@MainActor
-final class Account {
-    let session = CryoSession(store: KeychainTokenStore(service: "com.example.app.production"))
-    lazy var api = CryoNet { [session] config in
-        config.baseURL = "https://api.example.com"
-        config.useSession(session)
-    }
-
-    func login(token: String) throws { try session.login(token: token) }
-    func logout() throws { try session.logout() }
-}
-```
-
-SwiftUI 可直接读取 `session.isLoggedIn`。UIKit 与纯 Swift 可持有 `session.observeLoginState` 返回的订阅，或遍历 `session.loginStates`。只需要内存状态时可使用 `CryoSession.shared`。
-
-从 1.x 升级时，将原来的凭证来源迁移到同一会话，并通过 `useSession` 配置响应规则。详见[升级指南](https://github.com/snoux/CryoNet/blob/2.0.0/README.md#升级迁移)。
-
----
-
-## 1.0.4 正式版使用说明
-
-以下文档对应当前 main 分支。
-
-`CryoNet` 主要做了三件事：
-- 统一请求配置（`baseURL`、默认 `headers`、超时、token、拦截器）
-- 统一响应处理（`Data` / `JSON` / `Decodable` / `JSONParseable`）
-- 提供独立的批量上传与下载管理器（并发、队列、状态回调）
-
-## 本次更新：统一失败模型与全局处理入口
-
-本次更新保持原有 `failed(String)` 调用方式可用，将 HTTP、业务、网络和解析失败统一为 `CryoFailure`，并由拦截器的 `handleFailure` 作为唯一全局处理入口。
-
-主要变化：
-
-- 收到 HTTP 响应时，以 `HTTPURLResponse.statusCode` 作为 HTTP 成败的最终依据。
-- HTTP `2xx` 继续执行 JSON 解析、业务成功判断和模型转换。
-- HTTP 非 `2xx` 直接返标准化 HTTP 错误，不再统一降级为 `ValidationError(-1003)`。
-- `CryoFailure` 保留 `kind`、`statusCode`、`businessCode`、`responseData` 和底层错误。
-- 新增 `handleFailure(_ failure:request:)`：使用支持 `CryoFailureHandling` 的拦截器处理 `intercept***` 响应时，最终失败会先经过该方法。
-- 新增 `failure: (CryoFailure) -> Void` 局部回调，仅在当前请求需要额外处理时传入。
-- 新增 `extractBusinessCode`，用于提取服务端业务错误码。
-- 新增可选 `AuthenticationSessionManaging` 与默认 Actor 实现，使用 UUID revision 防止并发重复退出及旧请求影响新会话。
-- 保留 `.validate()` 和现有 401 Token 刷新、自动重试机制。
-
-失败流转顺序：
-
-```text
-收到响应
-├─ HTTP 非 2xx
-│  ├─ 401 先按现有机制刷新 Token 并重试
-│  └─ 不再重试或重试后仍失败
-│     → CryoFailure(.http / .authenticationExpired)
-├─ HTTP 2xx
-│  → 处理底层错误
-│  → 解析 JSON
-│  → isSuccess
-│  ├─ 业务成功 → extractData / 完整响应体 → success
-│  └─ 业务失败 → CryoFailure(.business)
-└─ 未收到 HTTP 响应
-   → CryoFailure(.network / .cancelled)
-
-使用支持 CryoFailureHandling 的拦截器处理 intercept*** 响应时
-→ handleFailure（该拦截器的全局处理）
-→ failure / failed（当前请求，可选）
-```
-
-兼容性说明：
-
-- 原有 `failed: (String) -> Void` 保留，旧代码不需要修改。
-- 原有 `success` 回调、业务数据提取和模型解析方式不变。
-- `handleFailure` 只属于当前请求使用的拦截器；未配置拦截器，或自定义拦截器未实现 `CryoFailureHandling` 时，不会调用。
-- `DefaultInterceptor.handleFailure` 默认为空实现，不重写时不会产生额外动作。
-- 全局 `handleFailure` 不会吞掉当前请求的局部失败回调。
-- 详细变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [按层级读取响应](#按层级读取响应) · [配置与覆盖](#配置与覆盖) · [请求预处理](#请求预处理) · [多个服务器](#多个服务器) · [请求去重与共享](#请求去重与共享) · [调试日志](#调试日志) · [打印示例](#控制台打印示例)
 
 ## 安装
 
-通过 Swift Package Manager：
+Swift 5.10+，iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。
+
+在 Xcode 选择 **File → Add Package Dependencies**，输入 `https://github.com/snoux/CryoRequest.git`，选择 **Exact Version 2.0.0**，把 **CryoRequest** 加到 App target。
+
+使用 Package.swift 时，在 dependencies 中添加这一行，并将 `CryoRequest` 加入 target 的 dependencies。
 
 ```swift
-https://github.com/snoux/CryoNet.git
+.package(url: "https://github.com/snoux/CryoRequest.git", exact: "2.0.0")
 ```
 
-备用地址
-```swift
-https://gitee.com/snoux/CryoNet.git
-```
+## GET 每日简报
 
-依赖：
-- Alamofire `>= 5.11.1`
-- SwiftyJSON `>= 5.0.2`
+把下面代码复制到新 SwiftUI 工程的 `ContentView.swift`。运行后会从 60s 公共服务获取今天的日期和微语，无需登录。
 
-## 快速开始
-
-### 1) 初始化
-
-```swift
-import Foundation
-import CryoNet
-import SwiftyJSON
-
-/// App 的通用响应规则。将多行闭包提取为方法，便于阅读、复用和单元测试。
-private enum AppResponsePolicy {
-    static func extractData(_ json: JSON, originalData: Data) -> Result<Data, Error> {
-        JSON.extractDataFromJSON(json["data"], originalData: originalData)
-    }
-
-    static func isSuccess(_ json: JSON) -> Bool {
-        json["code"].intValue == 0
-    }
-
-    static func extractFailureReason(_ json: JSON, originalData: Data) -> String? {
-        json["msg"].string
-    }
-
-    static func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
-        // 本方法不保证在主线程执行，UI 操作需切换到 MainActor。
-        print(failure.message, request?.url?.absoluteString ?? "")
-    }
-}
-
-let cryoNet = CryoNet { config in
-    config.baseURL = "https://api.example.com"
-    config.defaultTimeout = 30
-    config.basicHeaders = [
-        .init(name: "Content-Type", value: "application/json")
-    ]
-    config.tokenManager = DefaultTokenManager()
-    config.interceptor = DefaultInterceptor(
-        extractData: AppResponsePolicy.extractData,
-        isSuccess: AppResponsePolicy.isSuccess,
-        extractFailureReason: AppResponsePolicy.extractFailureReason,
-        handleFailure: AppResponsePolicy.handleFailure
-    )
-}
-```
-
-只有一行且不需要复用的规则可以直接保留在初始化闭包中；多行解析、全局失败动作和需要单元测试的规则，建议像上例一样提取为具名方法。
-
-你也可以在初始化 `CryoNet` 时不配置全局拦截器。
-这种情况下：
-- 普通 `response***` 系列仍可正常使用。
-- 如果要使用 `intercept***` 系列，请在 `request(..., interceptor:)` 为该请求显式传入拦截器。
-- 未配置拦截器却调用 `intercept***` 时会直接失败（错误信息：`未配置拦截器，请使用response***获取响应数据`）。
-
-### 2) 定义请求
-
-```swift
-import Alamofire
-
-struct API {
-    static let newsList = RequestModel(
-        path: "/news/list",
-        method: .get,
-        encoding: .urlDefault,
-        explain: "新闻列表"
-    )
-}
-```
-
-### 3) 发起请求
-
-```swift
-cryoNet.request(API.newsList, parameters: ["page": 1])
-    .responseJSON { json in
-        print(json)
-    } failed: { error in
-        print(error.localizedDescription)
-    }
-```
-
-## 响应处理
-
-`request(...)` 返回 `CryoResult`，可按需选择解析方式。
-
-### 直接解析完整响应
-
-```swift
-cryoNet.request(API.newsList)
-    .responseData { data in }
-    .responseJSON { json in }
-    .responseModel(type: MyDecodable.self) { model in }
-    .responseModelArray(type: MyDecodable.self) { list in }
-```
-
-### 使用 SwiftyJSON 模型解析
-
-```swift
-struct NewsItem: JSONParseable {
-    let title: String
-    init?(json: JSON) {
-        self.title = json["title"] ?? ""
-    }
-}
-
-cryoNet.request(API.newsList)
-    .responseJSONModelArray(type: NewsItem.self) { list in
-        print(list.count)
-    }
-```
-
-### 使用拦截器后的业务数据
-
-```swift
-cryoNet.request(API.newsList)
-    .interceptJSONModelArray(type: NewsItem.self) { list in
-        // list 来自初始化CryoNet配置的拦截器或发送请求时配置的拦截器提取后的数据
-    } failed: { message in
-        print(message)
-    }
-
-// 注意：如果未配置拦截器，intercept*** 会直接失败，
-// 错误信息为：未配置拦截器，请使用response***获取响应数据
-```
-
-`interceptModelArray` 使用 `JSONDecoder`，因此模型必须实现 `Codable`；
-`interceptJSONModelArray` 使用 SwiftyJSON，模型必须实现 `JSONParseable`。
-模型协议与 API 不匹配时，Xcode 可能不会补全或高亮对应方法。
-
-Async 写法使用 `do/catch` 捕获失败：
-
-```swift
-Task {
-    do {
-        let list = try await cryoNet
-            .request(API.newsList)
-            .interceptJSONModelArrayAsync(NewsItem.self)
-
-        await MainActor.run {
-            self.newsList = list
-        }
-    } catch {
-        guard let failure = error as? CryoFailure else {
-            print(error.localizedDescription)
-            return
-        }
-
-        switch failure.kind {
-        case .authenticationExpired:
-            print("登录状态已失效")
-
-        case .http:
-            print("HTTP 错误：\(failure.statusCode ?? -1)")
-
-        case .business:
-            print("业务错误：\(failure.businessCode ?? -1)")
-
-        default:
-            print(failure.message)
-        }
-    }
-}
-```
-
-### 为什么推荐配置响应拦截器
-
-一般情况下,业务接口返回结构都比较统一，例如：
+假设接口返回下面的 JSON。这里用示例日期和内容，只列出三个字段。
 
 ```json
 {
-  "code": 0,
-  "msg": "ok",
-  "data": {
-    "title": "CryoNet"
-  }
+  "date": "2026-01-01",
+  "news": ["第一条新闻"],
+  "tip": "今天也要好好吃饭"
 }
 ```
 
-如果不使用响应拦截器，每个请求都需要重复写：
-- 判断 `code` 是否成功
-- 读取失败文案 `msg`
-- 从包裹结构中手动取 `data`
-- 再把 `data` 转成模型
-
-配置一次 `DefaultInterceptor` 后，这些通用逻辑就会沉到网络层：
-- `isSuccess` 统一判断业务成功条件
-- `extractFailureReason` 统一提取 HTTP 2xx 下的业务错误信息
-- `extractData` 统一提取真正业务数据
-
-业务层拿到的就是“可直接使用的数据”：
+页面只需要 `date` 和 `tip`。它们就在最外层，所以 `DailyBrief` 只声明这两个属性即可，解码时会忽略 `news`。
 
 ```swift
-cryoNet.request(API.newsList)
-    .interceptModel(type: NewsItem.self) { model in
-        // 这里通常已经是 data 对应的模型，不再关心 code/msg
-        print(model)
-    } failed: { message in
-        // 统一失败信息，便于直接提示用户
-        print(message)
-    }
-```
+import SwiftUI
+import CryoRequest
 
-这样做的好处：
-- 减少重复解析代码，接口越多收益越明显
-- 统一错误处理口径，避免不同页面提示不一致
-- 业务层更专注“功能逻辑”，而不是“响应结构细节”
-- 后端字段调整时，通常只需改一处拦截配置
-
-#### 和“每次请求后手动调用通用方法”有什么区别
-
-这是一个很常见的疑惑：
-- "我已经有 `parseResponse(data)`，是不是就不需要拦截器了？"
-- "只要团队约定好都调用这个方法，不也一样吗？"
-
-结论是：思路类似，但落地效果通常不一样。
-
-手动通用方法更像“约定”；响应拦截器更像“机制”。
-- 执行时机不同：拦截器在网络层统一生效；手动方法依赖每个调用点自觉调用，容易漏。
-- 约束力度不同：`intercept***` 链路天然只暴露业务数据；手动方法无法强约束所有人都走同一入口。
-- 错误口径不同：拦截器可统一网络错误/HTTP错误/业务错误的优先级与文案；手动方法常出现页面各自处理。
-- 维护成本不同：后端结构变化时，拦截器一般改一处；手动方法模式下常要排查多个调用点。
-
-可以简单理解为：
-- 个人项目或接口很少：手动方法可用。
-- 团队协作、接口多、迭代快：拦截器更稳，更不容易出现“某个页面忘记处理 code/msg”的问题。
-
-## 拦截器与 Token
-
-### 默认行为说明（重要）
-
-- HTTP 响应优先：收到 HTTP 响应时，非 `2xx` 直接失败，不进入业务 `isSuccess` 判断。
-- 网络层错误：HTTP `2xx` 或未收到 HTTP 响应时，再处理超时、断网、DNS/TLS、请求取消等错误。
-- 业务层最后：仅在 HTTP `2xx` 且 JSON 可解析时，才会执行 `isSuccess`。
-- `isSuccess` 默认值：未配置时默认返回 `true`（即业务层默认成功）。
-- `extractFailureReason` 调用时机：仅在 HTTP 2xx 且 `isSuccess == false` 时调用。
-- `extractFailureReason` 默认逻辑：尝试 `message/msg/error/reason/detail`，取不到使用兜底文案。
-- 拦截器优先级：`request(..., interceptor:)` 传入的请求级拦截器优先；未传时回退到 `CryoNetConfiguration.interceptor`。
-- 未配置拦截器时：所有 `intercept***` 系列接口直接失败，提示使用 `response***` 系列接口。
-
-### 默认 HTTP 错误映射
-
-| HTTP 状态码 | `NSError.domain` | `NSError.code` | 默认文案 |
-| --- | --- | ---: | --- |
-| 400 | `ClientError` | 400 | 请求参数错误 |
-| 401 | `AuthError` | 401 | 身份验证失败 |
-| 403 | `AuthError` | 403 | 访问被拒绝 |
-| 404 | `ClientError` | 404 | 资源未找到 |
-| 405 | `ClientError` | 405 | 方法不被允许 |
-| 500...599 | `ServerError` | 原始状态码 | 服务器错误 |
-| 其他非 2xx | `HTTPError` | 原始状态码 | 未知HTTP错误 |
-
-HTTP 错误的 `userInfo` 会尽可能包含：
-
-```swift
-let nsError = error as NSError
-let statusCode = nsError.userInfo["statusCode"] as? Int
-let responseCode = nsError.userInfo["responseCode"] as? Int
-let responseData = nsError.userInfo["responseData"] as? Data
-let originalData = nsError.userInfo["originalData"] as? Data
-let underlyingError = nsError.userInfo[NSUnderlyingErrorKey] as? Error
-```
-
-### 便捷配置（推荐）
-
-```swift
-let interceptor = DefaultInterceptor(
-    extractData: { json, originalData in
-        JSON.extractDataFromJSON(json["result"], originalData: originalData)
-    },
-    isSuccess: { json in
-        // 告诉拦截器，响应的数据结构中 code 字段为 200 时表示请求成功
-        json["code"].intValue == 200
-    },
-    extractFailureReason: { json, _ in
-        json["message"].string
-    }
-)
-```
-
-### 统一失败模型
-
-`CryoFailure` 为全局处理和当前请求提供相同的结构化信息：
-
-| 属性 | 说明 |
-| --- | --- |
-| `kind` | 失败类别，包含认证失效、HTTP、业务、网络、解析、取消等 |
-| `message` | 用于日志或用户提示的错误文案 |
-| `statusCode` | HTTP 状态码，无 HTTP 响应时为 `nil` |
-| `businessCode` | 服务端业务错误码 |
-| `authenticationRevision` | 请求首次适配时捕获的认证会话 UUID revision |
-| `responseData` | 服务端原始响应体 |
-| `underlyingError` | Alamofire、URLSession 或解析器的底层错误 |
-
-`CryoFailure.Kind` 包含：
-
-- `.authenticationExpired`：HTTP 401 等认证失效。
-- `.http`：其他 HTTP 非 `2xx`。
-- `.business`：HTTP 成功，但业务成功判断未通过。
-- `.network`：超时、断网、DNS、TLS 等网络失败。
-- `.decoding`：JSON 或模型转换失败。
-- `.cancelled`：请求被取消。
-- `.interceptorMissing`：未配置拦截器却调用 `intercept***`。
-- `.unknown`：其他未归类错误。
-
-四个接口的适用场景：
-
-| API | 成功时解析的数据 | 典型用途 |
-| --- | --- | --- |
-| `interceptModel` | `extractData` 提取后的业务数据 | 单个业务模型 |
-| `interceptModelArray` | `extractData` 提取后的业务数组 | 业务列表 |
-| `interceptModelCompleteData` | 服务端完整 JSON 响应体 | 需要 `code/message/data` 包装层的模型 |
-| `interceptJSON` | 服务端完整 JSON 响应体 | 需要手动读取完整 JSON |
-
-`完整响应体` 指 HTTP `2xx` 且业务成功时的服务端完整 JSON。底层对应 `interceptResponseWithCompleteData`；业务方通常使用 `interceptModelCompleteData` 或 `interceptJSON`。
-
-### 拦截器的单一全局失败入口
-
-简单应用可以直接在 `DefaultInterceptor` 初始化时传入 `handleFailure`，无需为全局失败处理单独创建子类：
-
-```swift
-let interceptor = DefaultInterceptor(
-    extractData: AppResponsePolicy.extractData,
-    isSuccess: AppResponsePolicy.isSuccess,
-    extractFailureReason: AppResponsePolicy.extractFailureReason,
-    handleFailure: AppResponsePolicy.handleFailure
-)
-```
-
-需要复杂依赖、内部状态或扩展其他拦截行为时，再继承 `DefaultInterceptor` 并重写 `handleFailure`。两种方式都会统一处理使用该拦截器的 `intercept***` 请求产生的 HTTP、业务、网络和解析失败。同步回调与 async/await 调用的规则相同。
-
-`response***` 系列是不经过业务响应拦截的直接响应 API，不属于这个全局入口的触发范围。
-
-```swift
-import CryoNet
-import Foundation
-
-/// App 全局会话与提示协调器。
-/// 实际项目中可以替换为路由器、Toast 管理器或依赖注入服务。
+// 1. 创建一次客户端，多个接口共用。
 @MainActor
-final class AppSessionCoordinator {
-    static let shared = AppSessionCoordinator()
-
-    func requireLogin() {
-        // 清理本地会话并跳转登录页
-    }
-
-    func showMessage(_ message: String) {
-        // 展示 Toast / Alert
-    }
+let API = CryoRequest { config in
+    config.baseURL = "https://60s.viki.moe/v3"
 }
 
-/// 全局业务拦截器。
-final class AppInterceptor: DefaultInterceptor, @unchecked Sendable {
-    override func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
-        // 响应回调不保证在主线程，UI 动作需要切换到 MainActor。
-        Task { @MainActor in
-            if failure.statusCode == 401 || failure.businessCode == 10001 {
-                AppSessionCoordinator.shared.requireLogin()
+// 2. 声明接口。最终地址是 https://60s.viki.moe/v3/60s。
+enum NewsAPI {
+    static let dailyBrief = CryoEndpoint(path: "/60s", method: .get)
+}
+
+// 3. 只声明页面要用的字段。
+struct DailyBrief: Decodable, Sendable {
+    let date: String
+    let tip: String
+}
+
+struct ContentView: View {
+    @State private var text = "加载中…"
+
+    var body: some View {
+        Text(text).padding().task {
+            do {
+                // 4. request 发出请求，model 把 JSON 解码为 DailyBrief。
+                let brief = try await API.request(NewsAPI.dailyBrief)
+                    .model(DailyBrief.self)
+                text = brief.date + "\n" + brief.tip
+            } catch is CancellationError {
                 return
-            }
-
-            switch failure.kind {
-            case .http where failure.statusCode == 403:
-                AppSessionCoordinator.shared.showMessage("没有访问权限")
-            case .http where (500...599).contains(failure.statusCode ?? 0):
-                AppSessionCoordinator.shared.showMessage("服务器异常，请稍后再试")
-            case .business:
-                AppSessionCoordinator.shared.showMessage(failure.message)
-            default:
-                break
+            } catch let failure as CryoFailure {
+                text = failure.message
+            } catch {
+                text = error.localizedDescription
             }
         }
     }
 }
 ```
 
-`handleFailure` 可能从非主线程调用，UI 操作需要显式切换到 `MainActor`。多个并发请求可能同时返回登录失效，建议会话管理器对退出登录动作做幂等保护。
+用上面的示例数据，页面显示两行文字。
 
-#### 并发安全注意事项
+```text
+2026-01-01
+今天也要好好吃饭
+```
 
-`CryoFailure` 是每次失败独立创建的不可变值，`businessCode` 不是全局变量，多个请求或多个 `CryoNet` 实例之间不会相互覆盖。但 `handleFailure` 可能被多个并发请求同时调用，因此需要对以下共享动作自行保证幂等与线程安全：
+如果字段藏在多层对象或数组里，可以用 [keyPath 选择层级](#按层级读取响应)。
 
-- 清理登录信息与跳转登录页。
-- 展示 Toast 或 Alert。
-- 写入共享状态或数据库。
-- 上报错误日志与监控事件。
+## 传参
 
-登录态有两种接入方式，优先选择简单的。
-
-##### 方式一：使用自己的登录态管理
-
-如果 App 已经有 `AppSession`、`AuthManager`、`UserManager` 等登录态管理，并且它们已经能保证退出登录幂等，可以不配置 `authenticationSession`：
+普通接口只需要传 `parameters`。GET、HEAD、DELETE 默认把参数追加到 URL，其他方法默认发送 JSON。字典和 `Encodable` 模型都可以使用。
 
 ```swift
-let cryoNet = CryoNet { config in
-    config.interceptor = DefaultInterceptor(
-        extractData: AppResponsePolicy.extractData,
-        isSuccess: AppResponsePolicy.isSuccess,
-        extractFailureReason: AppResponsePolicy.extractFailureReason,
-        extractBusinessCode: AppResponsePolicy.extractBusinessCode,
-        handleFailure: { failure, _ in
-            let needLogout =
-                failure.statusCode == 401 ||
-                failure.businessCode == 10001
-
-            guard needLogout else { return }
-
-            Task { @MainActor in
-                AppSession.shared.logoutIfNeeded()
-            }
-        }
-    )
+@MainActor
+func loadWeather() async throws {
+    let weather = CryoEndpoint(path: "/weather", method: .get)
+    // 中文直接传入。SDK 会处理 URL 编码。
+    let json = try await API.request(weather, parameters: [
+        "location": "北京",
+        "days": 2
+    ]).json()
+    print(json)
 }
 ```
 
-这种方式最轻量，框架只负责把失败标准化为 `CryoFailure`，登录态并发保护由你的业务层负责。
+| 接口约定 | CryoEndpoint 的写法 |
+| --- | --- |
+| 自动选择 | 省略 encoding，默认 `.automatic` |
+| POST 也要把参数放入 URL | `encoding: .query` |
+| JSON 请求体 | `encoding: .json` |
+| URL 编码的表单 | `encoding: .form` |
+| 自定义编码 | `encoding: .custom { request, fields in ... }` |
 
-##### 方式二：使用框架登录态保护
+查询、表单和自定义编码需要带字段名的对象。JSON 请求体也可以直接传模型数组。单次流 `streamRequest` 使用相同规则，`sseClient(path:parameters:)` 使用 GET 查询参数。
 
-框架提供可选的 `DefaultAuthenticationSessionManager` Actor，用于原子维护登录状态和 UUID 会话 revision。revision 仅用于相等性比较：登录、退出或切换账号后生成新的 UUID；请求首次适配时会捕获当时的 revision，并保存到 `CryoFailure.authenticationRevision`。
+## POST 提交模型
 
-这种方式适合希望框架帮助处理以下问题的场景：
+下面用示例后端创建成员。请换成自己的域名、路径和成功码。发送给 `POST /members` 的请求体只有姓名。
 
-- 多个请求同时返回登录失效时，只执行一次退出登录。
-- 旧请求延迟返回登录失效时，不踢掉用户后来重新登录的新会话。
-- 不想在拦截器里维护 `isLoggingOut` 等可变状态。
-
-推荐使用同步初始化，不需要 `await`。注意这里读取的是 App 启动时的初始 Token，用于初始化运行期登录态；后续登录、退出或切换账号时，需要显式调用 `markAuthenticated()` / `markLoggedOut()` 同步状态：
-
-```swift
-let initialToken = AppSession.shared.token
-let tokenManager = DefaultTokenManager(token: initialToken)
-
-let authenticationSession = DefaultAuthenticationSessionManager(
-    isAuthenticated: initialToken != nil
-)
-
-let cryoNet = CryoNet { config in
-    config.tokenManager = tokenManager
-    config.interceptor = DefaultInterceptor(
-        extractData: AppResponsePolicy.extractData,
-        isSuccess: AppResponsePolicy.isSuccess,
-        extractFailureReason: AppResponsePolicy.extractFailureReason,
-        extractBusinessCode: AppResponsePolicy.extractBusinessCode,
-        authenticationSession: authenticationSession,
-        handleFailure: { failure, _ in
-            let needLogout =
-                failure.statusCode == 401 ||
-                failure.businessCode == 10001
-
-            guard needLogout else { return }
-
-            Task {
-                // 自动使用 failure.authenticationRevision 做会话一致性校验。
-                guard await authenticationSession.beginLogoutIfCurrent(
-                    for: failure
-                ) else {
-                    return
-                }
-
-                await MainActor.run {
-                    AppSession.shared.clear()
-                    AppRouter.shared.showLogin()
-                }
-
-                await tokenManager.clearToken()
-                await authenticationSession.markLoggedOut()
-            }
-        }
-    )
-}
+```json
+{ "name": "小林" }
 ```
 
-登录成功后，用户先持久化 Token，再更新框架运行期状态：
-
-```swift
-AppSession.shared.saveToken(newToken)
-await tokenManager.setToken(newToken)
-await authenticationSession.markAuthenticated()
-```
-
-主动退出登录时同样建议同步清理：
-
-```swift
-AppSession.shared.clear()
-await tokenManager.clearToken()
-await authenticationSession.markLoggedOut()
-```
-
-如果 App 启动时必须异步读取 Token，也可以使用 `DefaultAuthenticationSessionManager.restore(using:)`，但它不能放在全局变量初始化中，因为 Swift 全局变量初始化不能 `await`。多数 App 推荐用 `initialToken + isAuthenticated:` 同步初始化，把 Token 持久化读写继续交给自己的账号系统或 `TokenManagerProtocol`。
-
-用户也可以实现 `AuthenticationSessionManaging`，使用自己的 Actor、Keychain、UserDefaults、数据库或账号系统。自定义实现必须保证 `beginLogoutIfCurrent(expectedRevision:)` 中的 revision 比较与状态切换是原子操作。
-
-```swift
-actor AppAuthenticationSession: AuthenticationSessionManaging {
-    private var state: AuthenticationState
-    private var revision = UUID()
-
-    init(hasPersistedToken: Bool) {
-        state = hasPersistedToken ? .authenticated : .unauthenticated
-    }
-
-    func snapshot() -> AuthenticationSnapshot {
-        AuthenticationSnapshot(state: state, revision: revision)
-    }
-    func beginLogoutIfCurrent(expectedRevision: UUID?) -> Bool {
-        if let expectedRevision, expectedRevision != revision {
-            return false
-        }
-        guard state == .authenticated else {
-            return false
-        }
-        state = .loggingOut
-        return true
-    }
-    // 已认证（登录）
-    func markAuthenticated() {
-        revision = UUID()
-        state = .authenticated
-    }
-    // 退出登录
-    func markLoggedOut() {
-        // 可在调用本方法前由用户自己的账号系统清除持久化 Token。
-        revision = UUID()
-        state = .unauthenticated
-    }
-}
-```
-
-如果多个 `CryoNet` 实例或不同拦截器共享同一登录状态，应注入同一个 `AuthenticationSessionManaging` 实例。不要在拦截器中保存 `currentBusinessCode`、`currentFailure` 等可变的“当前请求”状态。
-
-状态与 revision 规则：
-
-- `.authenticated`：允许一次调用原子切换到 `.loggingOut`。
-- `.loggingOut`：并发登录失效请求不再重复执行退出操作。
-- `.unauthenticated`：忽略后续登录失效请求。
-- `markAuthenticated()`：生成新 UUID revision 并切换为已登录。
-- `markLoggedOut()`：生成新 UUID revision 并切换为未登录。
-- 旧请求携带的 revision 与当前 revision 不一致时，不能退出当前新会话。
-- revision 通常不需要持久化；App 重启后旧进程请求已不存在，启动时重新生成 UUID 即可。
-
-HTTP 401 仍会先由 Alamofire `RequestRetrier` 尝试刷新 Token 并重试；只有刷新失败或重试后仍然失败才进入 `handleFailure`。HTTP 200 下的业务登录失效码会直接进入 `handleFailure`。如果该业务码也需要自动刷新并重放原请求，则需要额外的异步业务重试机制，不建议在 `handleFailure` 中直接重放 `URLRequest`。
-
-> `handleFailure` 不依赖局部 `failed` / `failure` 闭包，但仍需要通过 `interceptModel`、`interceptJSON` 等响应 API 消费响应，才能解析服务端业务状态。仅创建 `request()` 而不注册任何响应处理时，业务 JSON 不会被解析。
-
-### 完整接入示例
-
-以如下服务端响应为例：
+假设服务器分配了编号 7，返回完整 JSON 如下。
 
 ```json
 {
   "code": 0,
-  "message": "success",
-  "data": {
-    "id": 1001,
-    "name": "CryoNet"
-  }
+  "message": "ok",
+  "data": { "id": 7, "name": "小林" }
 }
 ```
 
-1. 定义业务模型和请求：
+`.standard(successCodes: [0])` 先检查 `code`，成功时取出 `{"id":7,"name":"小林"}`。`model(Member.self)` 把它解码成 `Member(id: 7, name: "小林")`。
 
 ```swift
-import Alamofire
-import CryoNet
+// 写入请求体的字段。
+struct CreateMember: Encodable {
+    let name: String
+}
 
-struct User: Codable {
+// 从响应中读取的字段。
+struct Member: Decodable, Sendable {
     let id: Int
     let name: String
 }
 
-struct APIResponse<T: Codable>: Codable {
-    let code: Int
-    let message: String
-    let data: T
-}
-
-enum API {
-    static let userDetail = RequestModel(
-        path: "/users/detail",
-        method: .get,
-        encoding: .urlDefault,
-        explain: "用户详情"
-    )
-}
-```
-
-2. 创建全局拦截器并配置 `CryoNet`：
-
-```swift
-let appInterceptor = AppInterceptor(
-    extractData: { json, originalData in
-        // interceptModel / interceptModelArray 成功时只返回 data 字段。
-        JSON.extractDataFromJSON(json["data"], originalData: originalData)
-    },
-    isSuccess: { json in
-        // 只有 HTTP 2xx 才会执行该业务成功判断。
-        json["code"].intValue == 0
-    },
-    extractFailureReason: { json, _ in
-        // HTTP 2xx 但 code != 0 时，生成 BusinessError 文案。
-        json["message"].string
-    },
-    extractBusinessCode: { json, _ in
-        // 保存到 CryoFailure.businessCode，供全局 handleFailure 判断。
-        json["code"].int
-    }
-)
-
-let cryoNet = CryoNet { config in
+@MainActor
+let memberAPI = CryoRequest { config in
     config.baseURL = "https://api.example.com"
-    config.defaultTimeout = 30
-    config.basicHeaders = [
-        .init(name: "Content-Type", value: "application/json")
+    // code 为 0 表示成功，取出 data 交给模型，失败时读取 message。
+    config.responseConfig = .standard(successCodes: [0])
+}
+
+@MainActor
+func createMember() async throws -> Member {
+    // 默认 POST，自动发送 JSON 请求体 {"name":"小林"}。
+    let create = CryoEndpoint(path: "/members")
+    return try await memberAPI.request(create, parameters: CreateMember(name: "小林"))
+        .model(Member.self)
+}
+```
+
+### 提交订单时携带幂等标识
+
+如果后端支持 `Idempotency-Key`，在确认订单时为本次操作创建一个标识，保存在订单草稿或页面模型中。超时后重试相同订单时复用它，新订单使用新标识。
+
+```swift
+@MainActor
+func submitOrder(orderKey: String, productID: Int) async throws {
+    let endpoint = CryoEndpoint(path: "/orders", method: .post)
+    // 沿用上面的 memberAPI。仅本次请求携带标识，其他默认请求头继续生效。
+    _ = try await memberAPI.request(
+        endpoint,
+        parameters: ["productId": productID],
+        headers: [.idempotencyKey(orderKey)]
+    ).json()
+}
+```
+
+传入 `"order-123"` 时，请求头为 `Idempotency-Key: order-123`。SDK 原样传值，不自动加引号、生成或保存标识。服务端负责识别重复请求并保证同一笔订单只创建一次。
+
+## 按层级读取响应
+
+想取第二位成员的城市？先看原始 JSON 中这个值在哪里，再看客户端已经取出了哪一层。
+
+### 第一步　看完整响应
+
+假设 `GET /members` 返回以下完整 JSON。接下来所有读取示例都使用这份数据。
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "team": { "id": 3, "name": "设计组" },
+    "page": {
+      "total": 2,
+      "list": [
+        { "id": 7, "name": "小林", "profile": { "city": "杭州" } },
+        { "id": 8, "name": "小周", "profile": { "city": "成都" } }
+      ]
+    }
+  }
+}
+```
+
+想取的值是 `"成都"`。从原始 JSON 最外层往里走，经过这些位置。
+
+```text
+根对象
+└── data
+    └── page
+        └── list
+            ├── 0  小林
+            └── 1  小周
+                └── profile
+                    └── city  →  "成都"
+```
+
+数组从 0 开始编号。第二项写 `1`。CryoRequest 的 `keyPath` 用点号分隔字段名和数组下标，例如 `list.1.profile.city`。
+
+### 第二步　确定 keyPath 从哪一层开始
+
+上文的 `memberAPI` 设置了 `.standard(successCodes: [0])`。它先检查 `code` 是否为 0，再取出 `data`。因此 `result.json()` 返回的是下面这一层。
+
+```json
+{
+  "team": { "id": 3, "name": "设计组" },
+  "page": {
+    "total": 2,
+    "list": [
+      { "id": 7, "name": "小林", "profile": { "city": "杭州" } },
+      { "id": 8, "name": "小周", "profile": { "city": "成都" } }
     ]
-    config.tokenManager = DefaultTokenManager(token: AppSession.shared.token)
-    config.interceptor = appInterceptor
+  }
 }
 ```
 
-3. 只解析 `data` 字段。全局失败处理不依赖局部失败回调：
+**把 `result.json()` 返回的内容当成路径起点。** 现在最外层只有 `team` 和 `page`，所以要取成都，第一段写 `page`。再写一遍 `data` 会找不到字段。
 
 ```swift
-cryoNet.request(
-    API.userDetail,
-    parameters: ["id": 1001]
-)
-.interceptModel(
-    type: User.self,
-    success: { user in
-        // HTTP 2xx + code == 0 + User 解码成功。
-        print("用户: \(user.name)")
-    }
-)
-```
+@MainActor
+func readCity() async throws -> String {
+    let endpoint = CryoEndpoint(path: "/members", method: .get)
+    let result = memberAPI.request(endpoint)
 
-4. 当前页面需要额外处理时，再传入结构化 `failure` 回调：
-
-```swift
-cryoNet.request(API.userDetail, parameters: ["id": 1001])
-    .interceptModel(
-        type: User.self,
-        success: { user in
-            updateUI(user)
-        },
-        failure: { failure in
-            // 全局 handleFailure 已经先执行。
-            stopLoading()
-
-            switch failure.kind {
-            case .network:
-                showRetryButton()
-            case .decoding:
-                print("解析失败: \(failure.message)")
-            default:
-                break
-            }
-        }
-    )
-```
-
-5. 如果模型需要包含 `code/message/data` 完整包装层，使用 `interceptModelCompleteData`：
-
-```swift
-cryoNet.request(API.userDetail, parameters: ["id": 1001])
-    .interceptModelCompleteData(
-        type: APIResponse<User>.self,
-        success: { response in
-            print(response.code)
-            print(response.message)
-            print(response.data.name)
-        },
-        failure: { failure in
-            print("请求失败: \(failure.message)")
-        }
-    )
-```
-
-6. 原有字符串失败回调仍可使用：
-
-```swift
-cryoNet.request(API.userDetail, parameters: ["id": 1001])
-    .interceptModel(
-        type: User.self,
-        success: { user in
-            print(user)
-        },
-        failed: { message in
-            // 兼容旧代码，但这里只能获取错误文案。
-            print(message)
-        }
-    )
-```
-
-全局与局部处理的职责建议：
-
-- `handleFailure`：处理退出登录、全局提示、日志、监控上报等所有请求的公共动作。
-- `failure(CryoFailure)`：当前页面停止 loading、展示空态、提供重试按钮等局部动作。
-- `failed(String)`：保留给旧代码或只需错误文案的简单场景。
-
-### 不使用 `DefaultInterceptor` 时如何配置
-
-你可以直接实现 `RequestInterceptorProtocol`，完全自定义请求与响应处理逻辑。如果仍需要统一全局失败入口，同时实现 `CryoFailureHandling`。
-
-你也可以继承 `DefaultInterceptor`，只重写你关心的部分（例如 `isResponseSuccess`、`extractSuccessData`、`handleCustomError`）。
-
-```swift
-import Alamofire
-import CryoNet
-
-final class MyCustomInterceptor: RequestInterceptorProtocol, CryoFailureHandling, @unchecked Sendable {
-    func interceptRequest(_ urlRequest: URLRequest, tokenManager: TokenManagerProtocol) async -> URLRequest {
-        var request = urlRequest
-        if let token = await tokenManager.getToken() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        return request
-    }
-
-    func interceptResponse(_ response: AFDataResponse<Data?>) -> Result<Data, Error> {
-        if let httpResponse = response.response, !(200..<300).contains(httpResponse.statusCode) {
-            return .failure(NSError(domain: "HTTPError", code: httpResponse.statusCode))
-        }
-        if let error = response.error { return .failure(error) }
-        guard let data = response.data else {
-            return .failure(NSError(domain: "DataError", code: -1))
-        }
-        // 这里可按你的业务结构自行判断成功/失败并返回最终 Data
-        return .success(data)
-    }
-
-    func interceptResponseWithCompleteData(_ response: AFDataResponse<Data?>) -> Result<Data, Error> {
-        interceptResponse(response)
-    }
-
-    func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
-        // 统一处理使用当前拦截器的 intercept*** 最终失败
-    }
+    // page → list → 第二项 → profile → city
+    return try await result.model(String.self, keyPath: "page.list.1.profile.city")
+    // 返回 "成都"
 }
 ```
 
-继承 `DefaultInterceptor` 示例：
+同一份服务端响应，换一个提取规则，路径也要跟着变。
+
+| 响应规则 | 读取起点 | 取第二位成员城市时填写的 keyPath |
+| --- | --- | --- |
+| 默认 `.raw` | 完整对象，包含 code、message、data | `data.page.list.1.profile.city` |
+| `.standard(successCodes: [0])` | data 对象 | `page.list.1.profile.city` |
+| 自定义提取 data.page | page 对象 | `list.1.profile.city` |
+| 自定义提取 data.page.list | list 数组 | `1.profile.city` |
+
+### 第三步　取出需要的对象、数组或字段
+
+下列示例沿用 `memberAPI` 和上文的 `Member` 模型。把这一段放进项目后，可以在异步函数中调用 `try await readMembers()`。示例域名需要换成返回上述 JSON 的服务。
 
 ```swift
-import CryoNet
-import SwiftyJSON
+struct Team: Decodable {
+    let id: Int
+    let name: String
+}
 
-final class MyBusinessInterceptor: DefaultInterceptor, @unchecked Sendable {
-    override func isResponseSuccess(json: JSON) -> Bool {
-        json["status"] == "ok"
-    }
+@MainActor
+func readMembers() async throws {
+    let endpoint = CryoEndpoint(path: "/members", method: .get)
+    let result = memberAPI.request(endpoint) // 只发一次请求
 
-    override func extractSuccessData(from json: JSON, data: Data) -> Result<Data, Error> {
-        JSON.extractDataFromJSON(json["result"], originalData: data)
-    }
+    // ① 取整个对象，用 model。
+    let team = try await result.model(Team.self, keyPath: "team")
+    print(team.name) // 设计组
+
+    // ② 取数组，用 models，传入数组元素的类型。
+    let members = try await result.models(Member.self, keyPath: "page.list")
+    print(members.map(\.name)) // ["小林", "小周"]
+
+    // ③ 取数组中的一个对象，用 model。下标 0 代表第一位成员。
+    let first = try await result.model(Member.self, keyPath: "page.list.0")
+    print(first.id, first.name) // 7 小林
+
+    // ④ 只取一个数字或字符串，直接传 Int.self 或 String.self。
+    let total = try await result.model(Int.self, keyPath: "page.total")
+    let city = try await result.model(String.self, keyPath: "page.list.1.profile.city")
+    print(total, city) // 2 成都
+
+    // ⑤ 暂时不定义模型，先看某个节点的 JSON。
+    let profile = try await result.json(keyPath: "page.list.1.profile")
+    print(profile["city"].stringValue) // 成都
 }
 ```
 
-### 自定义 Token 管理
+调用 `try await readMembers()` 后，自己写的五条 `print` 依次输出以下内容。Debug 模式下还会穿插 [SDK 自动日志](#调试日志)。
+
+```text
+设计组
+["小林", "小周"]
+7 小林
+2 成都
+成都
+```
+
+**取数组和只保留部分字段是两个步骤。** `keyPath: "page.list"` 先选中这个完整数组，里面仍有 `profile`。
+
+```json
+[
+  { "id": 7, "name": "小林", "profile": { "city": "杭州" } },
+  { "id": 8, "name": "小周", "profile": { "city": "成都" } }
+]
+```
+
+`Member` 只声明了 `id`、`name`。解码后的 Swift 数组中只有这两个属性。
+
+```text
+[Member(id: 7, name: "小林"), Member(id: 8, name: "小周")]
+```
+
+如果需要保留 `profile`，就在模型中声明它。假设页面要显示所有成员所在的城市，可以这样做。
 
 ```swift
-final class MyTokenManager: TokenManagerProtocol, @unchecked Sendable {
-    func getToken() async -> String? { "token" }
-    func setToken(_ newToken: String) async {}
-    func clearToken() async {}
-    func refreshToken() async -> String? { nil }
+struct MemberLocation: Decodable {
+    struct Profile: Decodable {
+        let city: String
+    }
+    let profile: Profile
+}
+
+@MainActor
+func readAllCities() async throws -> [String] {
+    let endpoint = CryoEndpoint(path: "/members", method: .get)
+    let rows = try await memberAPI.request(endpoint)
+        .models(MemberLocation.self, keyPath: "page.list")
+    return rows.map { $0.profile.city } // ["杭州", "成都"]
 }
 ```
 
-## 流式请求（SSE / JSON / Decodable）
+### 第四步　给特殊接口单独指定提取规则
+
+如果这个页面只关心成员列表，可以让 `extractData` 一次取出 `data.page.list`。下面只给本次请求设置规则，其他接口仍沿用 `memberAPI` 的全局配置。
 
 ```swift
-let streamModel = RequestModel.streamRequest(path: "/stream", method: .get)
-let stream = cryoNet.streamRequest(streamModel)
-
-Task {
-    do {
-        for try await event in stream.sseStream() {
-            print("SSE:", event)
-        }
-    } catch {
-        print(error)
-    }
-}
-```
-
-可用流接口：
-- `dataStream()`
-- `jsonStream()`
-- `modelStream(_:)`
-- `decodableStream(_:)`
-- `lineDelimitedDecodableStream(_:)`
-- `sseStream()`
-- `sseModelStream(_:)`
-- `sseDecodableStream(_:)`
-
-## 批量下载
-
-下载与基础 `CryoNetConfiguration` 解耦，使用 `DownloadManager` 单独管理。
-
-推荐流程：
-- 创建 manager（设置并发数、可选 `baseURL`/全局 headers）
-- 注册回调（任务状态、任务分组、整体进度）
-- 批量创建并启动任务（`batchDownload`）或先注册再启动（`batchAddTasks` + `batchStart`）
-- 根据业务控制任务（暂停/恢复/取消/移除）
-- 通过查询方法读取当前任务分组（active/completed/failed/cancelled）
-
-常用控制方法说明：
-- `batchPause(ids:)`：暂停任务，可 `batchResume(ids:)` 恢复
-- `batchCancel(ids:shouldDeleteFile:)`：取消任务，任务记录保留，可重新 `batchStart(ids:)`
-- `batchRemove(ids:shouldDeleteFile:)`：彻底移除任务记录（可选删除本地文件）
-- `removeAllTasks(shouldDeleteFile:)`：清空所有任务记录
-
-非闭包获取状态：
-- 下载支持 `DownloadManagerDelegate`，可以不用链式闭包
-- 适合在 `ViewModel`/`Controller` 中统一接收状态事件
-
-```swift
-final class MyDownloadDelegate: DownloadManagerDelegate {
-    func downloadDidUpdate(task: DownloadTask) {
-        print("单任务:", task.id, task.state.rawValue, task.progress)
-    }
-    func downloadManagerDidUpdateActiveTasks(_ tasks: [DownloadTask]) {
-        print("活跃任务数:", tasks.count)
-    }
-    func downloadManagerDidUpdateCompletedTasks(_ tasks: [DownloadTask]) {
-        print("已完成任务数:", tasks.count)
-    }
-    func downloadManagerDidUpdateFailureTasks(_ tasks: [DownloadTask]) {
-        print("失败任务数:", tasks.count)
-    }
-    func downloadManagerDidUpdateCancelTasks(_ tasks: [DownloadTask]) {
-        print("已取消任务数:", tasks.count)
-    }
-    func downloadManagerDidUpdateProgress(overallProgress: Double, batchState: DownloadBatchState) {
-        print("整体进度:", overallProgress, "批量状态:", batchState.rawValue)
-    }
-}
-
-let delegate = MyDownloadDelegate()
-await manager.addDelegate(delegate)
-```
-
-闭包获取状态：
-
-```swift
-let manager = DownloadManager(identifier: "videos", maxConcurrentDownloads: 3)
-
-await manager
-    .onDownloadDidUpdate { task in
-        print("单任务:", task.id, task.state.rawValue, task.progress)
-    }
-    .onActiveTasksUpdate { tasks in
-        print("活跃任务数:", tasks.count)
-    }
-    .onCompletedTasksUpdate { tasks in
-        print("已完成任务数:", tasks.count)
-    }
-    .onFailedTasksUpdate { tasks in
-        print("失败任务数:", tasks.count)
-    }
-    .onCancelTasksUpdate { tasks in
-        print("已取消任务数:", tasks.count)
-    }
-    .onProgressUpdate { overall, batchState in
-        print("整体进度:", overall, "批量状态:", batchState.rawValue)
-    }
-
-let ids = await manager.batchDownload(
-    pathsOrURLs: [
-        "https://example.com/a.mp4",
-        "https://example.com/b.mp4"
-    ],
-    destinationFolder: nil,
-    saveToAlbum: false
-)
-
-// 例如：暂停第一个，恢复全部，取消全部
-if let first = ids.first {
-    await manager.pauseTask(id: first)
-}
-await manager.batchResume(ids: ids)
-await manager.batchCancel(ids: ids, shouldDeleteFile: false)
-
-// 查询分组结果
-let active = await manager.activeTasks()
-let completed = await manager.completedTasks()
-let failed = await manager.failedTasks()
-let cancelled = await manager.cancelledTasks()
-print(active.count, completed.count, failed.count, cancelled.count)
-```
-
-## 批量上传
-
-上传使用泛型 `UploadManager<Model>`，`Model` 需实现 `JSONParseable`。
-
-推荐流程：
-- 先按服务端响应结构配置 `DefaultInterceptor`（决定成功码和数据字段）
-- 初始化 `UploadManager<Model>`
-- `addTask(files:)` 生成任务，`startTask(id:)` 或 `startAllTasks()` 启动
-- 通过 `uploadDidUpdate` / `onProgressUpdate` / 各任务分组回调更新 UI
-- 失败后可 `resumeTask(id:)` 或 `batchResume(ids:)` 重试，彻底删除用 `deleteTask(id:)`
-
-常用控制方法说明：
-- `pauseTask(id:)` / `resumeTask(id:)`：暂停与恢复
-- `cancelTask(id:)`：取消任务（任务记录保留，可恢复）
-- `deleteTask(id:)`：删除任务（不可恢复）
-- `cancelAllTasks()` / `deleteAllTasks()`：全部取消或全部删除
-
-非闭包获取状态：
-- 当前上传管理器未提供 delegate 接口
-
-```swift
-final class UploadModel: JSONParseable {
-    var url: String = ""
-    required init?(json: JSON) {
-        self.url = json["url"] ?? ""
-    }
-}
-
-let uploadManager = UploadManager<UploadModel>(
-    uploadURL: URL(string: "https://api.example.com/upload")!,
-    parameters: ["key": "xxx"],
-    maxConcurrentUploads: 3,
-    interceptor: DefaultInterceptor(
-        extractData: { json, originalData in
-            JSON.extractDataFromJSON(json["data"], originalData: originalData)
+@MainActor
+func readListDirectly() async throws -> [Member] {
+    let listRule = CryoResponseConfiguration(
+        extractData: { json, _ in
+            // json 是第一步的完整响应。这里只把 list 数组转成 JSON 字节。
+            Result { try json["data"]["page"]["list"].rawData() }
         },
         isSuccess: { json in
-            json["code"].intValue == 0
+            // 先判断业务是否成功，并确认列表存在。空数组也有效。
+            json["code"].int == 0 && json["data"]["page"]["list"].array != nil
         },
         extractFailureReason: { json, _ in
-            json["msg"].string
+            json["code"].int == 0 ? "响应缺少成员列表" : json["message"].string
         }
     )
-)
+    let endpoint = CryoEndpoint(path: "/members", method: .get, responseConfig: listRule)
+    let result = memberAPI.request(endpoint)
 
-await uploadManager
-    .uploadDidUpdate { task in
-        print("单任务:", task.id, task.state.rawValue, task.progress)
-    }
-    .onTasksUpdate { tasks in
-        print("总任务数:", tasks.count)
-    }
-    .onActiveTasksUpdate { tasks in
-        print("活跃任务数:", tasks.count)
-    }
-    .onFailureTasksUpdated { tasks in
-        print("失败任务数:", tasks.count)
-    }
-    .onCompletedTasksUpdate { tasks in
-        print("完成任务数:", tasks.count)
-    }
-    .onProgressUpdate { overall, batchState in
-        print("整体进度:", overall, "批量状态:", batchState.rawValue)
-    }
+    // 提取后根节点已经是数组。读第二位成员，从下标 1 开始。
+    let city = try await result.model(String.self, keyPath: "1.profile.city")
+    print(city) // 成都
 
-let file = UploadFileItem(data: imageData, name: "file", fileName: "a.jpg", mimeType: "image/jpeg") // 构造上传文件项（内存数据）
-let id = await uploadManager.addTask(files: [file]) // 注册任务，返回任务ID
-await uploadManager.startTask(id: id) // 按任务ID启动上传
-
-// 查询任务分组
-let active = await uploadManager.activeTasks()
-let completed = await uploadManager.completedTasks()
-let failed = await uploadManager.failedTasks()
-let cancelled = await uploadManager.cancelledTasks()
-print(active.count, completed.count, failed.count, cancelled.count)
+    // 读取整个数组，无需再传 keyPath。
+    return try await result.models(Member.self)
+}
 ```
 
-## 说明
+`extractData` 的两个输入来自同一份 HTTP 响应。
 
-- `RequestModel.applyBasicURL = false` 时不会拼接 `baseURL`。
-- 超时优先级：`RequestModel.overtime > 0` 时使用请求级超时；否则回退到 `CryoNetConfiguration.defaultTimeout`。
-- 批量上传/下载的 URL、headers、并发配置在各自 manager 内独立维护。
-- 默认 `DefaultInterceptor` 不强依赖固定字段，建议通过 `isSuccess/extractData/extractFailureReason` 声明业务结构。
-- 调试日志主要在 `DEBUG` 下输出。
-- `DownloadManagerPool.removeManager/removeAll` 与 `UploadManagerPool.removeManager` 为 `async` 方法，调用时需要 `await`，返回时清理已完成。
+- `json` 是解析后的完整 JSON，可以按字段名逐层读取。
+- `originalData` 是原始响应体的字节。示例没用到它，所以第二个参数写成 `_`。需要保留整包时返回 `.success(originalData)`。
+- 返回类型 `Result<Data, Error>` 表示提取成功或失败。`.success(bytes)` 把这些字节交给后续的 `keyPath` 和模型解码。`.failure(error)` 会停止解析。示例中的 `Result { try ... }` 会自动把抛出的错误转成失败结果。
 
-## 资源
+### 哪个方法能读到完整响应
 
-- 项目地址：https://github.com/snoux/CryoNet
-- 文档地址：https://snoux.github.io/CryoNet
-- 简单Demo: https://gitee.com/snoux/cryo-net-demo.git
+以下结果仍以第一步的 JSON 和全局 `.standard(successCodes: [0])` 为例。
+
+| 调用 | 实际读到的内容 | 检查业务成功 |
+| --- | --- | --- |
+| `try await result.fullJSON()` | 完整的 code、message 和 data | 是 |
+| `try await result.json()` | data 内的 team 和 page | 是 |
+| `try await result.json(keyPath: "page.list.1.profile")` | `{"city":"成都"}` | 是 |
+| `try await result.data(keyPath: "page.list.1.profile.city")` | 表示 `"成都"` 的 JSON 字节，含双引号 | 是 |
+| `try await result.model(String.self, keyPath: "page.list.1.profile.city")` | Swift 字符串 成都 | 是 |
+| `try await result.rawJSON()` | 完整 JSON，包括业务失败时的响应 | 否 |
+| `try await result.rawData()` | 完整响应体字节，也可以是图片 | 否 |
+
+`fullModel` 适用于整包模型，仍会校验业务结果。`rawModel` 和 `rawModels` 直接解码整包，跳过业务判断、提取和普通失败通知。所有这些方法都保留 HTTP 校验。
+
+### 取不到数据时怎么排查
+
+1. 用 `fullJSON()` 看完整结构，再用 `json()` 看路径起点。若业务判断已经失败，可在 HTTP 成功的前提下用 `rawJSON()` 检查原文。
+2. 检查下标和类型。上例只有两位成员，`page.list.2` 越界。`page.total` 是数字，使用 `Int.self`。缺少字段、下标越界和类型不符都会产生 `.decoding` 错误。
+3. `page.list.0.name` 只取第一位成员。路径不支持 `*` 通配符。需要所有名字时，先读取数组，再调用 `members.map(\.name)`。
+4. `keyPath` 按点号分段。如果字段名本身含点，先用 `json()` 取出父对象，再使用 `json["a.b"]` 这样的下标读取。
+
+## 配置与覆盖
+
+客户端设置全局默认值。单个接口只需传入要改的那一项，其他设置继续继承。
+
+```swift
+@MainActor
+func makeClient(session: CryoSession) -> CryoRequest {
+    CryoRequest { config in
+        config.baseURL = "https://api.example.com"
+        config.authSession = session  // 有凭证时自动携带，游客也能发请求
+        config.defaultHeaders.append(.acceptLanguage(.simplifiedChinese))
+        config.failureHandler = .init(
+            onSessionExpired: { print("会话已失效", $0.message) },
+            onFailure: { print("请求失败", $0.message) }
+        )
+    }
+}
+
+// 登录接口不带已有凭证，保留响应规则和错误处理。
+let login = CryoEndpoint(path: "/login", sendToken: false)
+
+// 只有此接口直接读取原文，关闭全局通知后仍能用 catch 处理错误。
+let file = CryoEndpoint(path: "/file", method: .get,
+                        responseConfig: .raw, failureHandler: .silent)
+```
+
+- **请求头** 默认优先接收 JSON，也接受其他格式。单次请求可传 `headers: [.accept(.png), .cacheControl(.noCache)]`。显式 Content-Type 优先，实际参数格式由 encoding 决定。
+- **登录会话** 登录成功后调用 `try session.login(token: token)`，退出时调用 `try session.logout()`。页面读取同一个会话的 `isLoggedIn`。公共示例接口无需配置凭证。
+
+## 请求预处理
+
+固定的平台信息用 `config.defaultHeaders`，只属于某笔订单的幂等标识用单次 `headers`。如果后端要求每次发送前重新获取时间戳，就用 `requestAdapter`。初始化客户端时只设置一次预处理器，SDK 在每次发送和重试前调用它。
+
+```swift
+import Foundation
+
+/// 后端要求每次请求都带当前 Unix 时间戳，单位为秒。
+struct TimestampAdapter: CryoRequestAdapter {
+    func adapt(_ request: URLRequest) async throws -> URLRequest {
+        var outgoing = request
+        let seconds = Int(Date().timeIntervalSince1970)
+        outgoing.setValue(String(seconds), forHTTPHeaderField: "Timestamp")
+        return outgoing // 返回修改后的请求，SDK 继续发送
+    }
+}
+
+@MainActor
+func makeShopClient() -> CryoRequest {
+    CryoRequest { config in
+        config.baseURL = "https://shop.example.com"
+        config.defaultHeaders.append(.init(name: "Platform", value: "iOS"))
+        config.requestAdapter = TimestampAdapter()
+    }
+}
+```
+
+同源接口默认继承。传入另一个 `requestAdapter` 就只执行该接口的预处理器。比如公共公告接口不需要时间戳，可以这样关闭。
+
+```swift
+let announcements = CryoEndpoint(path: "/news", method: .get, requestAdapter: .disabled)
+```
+
+此时仍会发送 `Platform: iOS`。预处理器收到的 `URLRequest` 已完成参数编码和按配置添加 Token 的步骤，返回原请求即可放行，抛错则阻止发送。不能修改目标源。`sendToken: false` 仅关闭自动携带凭证。
+
+## 多个服务器
+
+每个服务创建一个客户端。下面两个服务的成功码都是 0，并且明确共用同一套登录凭证。独立服务请分别配置会话。
+
+```swift
+@MainActor
+enum ShopAPI {
+    static let users = client("https://users.example.com")
+    static let orders = client("https://orders.example.com")
+
+    private static func client(_ base: String) -> CryoRequest {
+        CryoRequest { config in
+            config.baseURL = base
+            config.authSession = CryoSession.shared
+            config.responseConfig = .standard(successCodes: [0])
+        }
+    }
+
+    static func orderCount() async throws -> Int {
+        // 请求 https://orders.example.com/summary
+        // 完整响应 {"code":0,"data":{"total":2}}，最终得到 2。
+        let summary = CryoEndpoint(path: "/summary", method: .get)
+        return try await orders.request(summary).model(Int.self, keyPath: "total")
+    }
+}
+```
+
+## 请求去重与共享
+
+普通 `request` 默认每次独立发送。可以在 `config.duplicatePolicy` 设置默认策略，单个接口传 `duplicatePolicy` 覆盖。建议按接口开启。
+
+| 策略 | 同一请求还没结束时再次调用 |
+| --- | --- |
+| `.allow` | 每次都发送，默认行为 |
+| `.reject` | 拒绝后来的调用，返回 `CryoFailure.Kind.duplicate`，第一次继续执行 |
+| `.share` | 只发一次，多个调用者分别读取同一份响应 |
+
+```swift
+@MainActor
+func loadDashboard() async throws {
+    // 沿用上文的 GET /members 和完整响应示例。
+    let members = CryoEndpoint(path: "/members", method: .get, duplicatePolicy: .share)
+    let countRequest = memberAPI.request(members)
+    let teamRequest = memberAPI.request(members) // 前一个请求还在执行时共享
+
+    let total = try await countRequest.model(Int.self, keyPath: "page.total")
+    let team = try await teamRequest.model(String.self, keyPath: "team.name")
+    print(total, team) // 2 设计组
+}
+
+// 同一订单正在提交时，拒绝重复发送。仍须由后端保证幂等。
+let submitOnce = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
+```
+
+- **只共享进行中的请求**。完成后再调用会重新请求。不同客户端、策略、登录会话、方法、地址、超时、请求头、Cookie 或请求体会分开处理。共享时建议复用同一接口定义，底层鉴权和 HTTP 错误处理沿用首次请求的配置。
+- **独立取消**。使用 `teamRequest.cancel()` 或取消对应的 Swift 任务。其他调用者继续等待，最后一位取消才停止传输。直接操作底层 `teamRequest.request.cancel()` 会取消整次传输。
+- **动态请求独立发送**。自定义请求预处理器、编码器、Session 拦截器或无法确认凭证版本时，两种去重策略都不生效。比如租户 ID 每次动态读取，SDK 无法事先确认是否属于同一租户。可将已确定的租户 ID 通过单次 `headers` 传入。流式请求、SSE、上传和下载不参与去重。
+
+## 调试日志
+
+Debug 默认显示详细日志，不用给每条请求写 print。Release 构建不输出 SDK 网络日志。只想看失败时，在创建客户端时设置 `config.logging.level = .error`。
+
+| 等级 | Xcode 控制台显示什么 |
+| --- | --- |
+| `.debug` | 成功和失败详情，包括耗时、接口描述、脱敏请求头、参数和 JSON 响应 |
+| `.info` | 一行结果摘要，含方法、地址、HTTP 状态和耗时，不含参数、请求头或正文 |
+| `.error` | 只显示失败详情，主动取消的普通请求不打印 |
+| `.off` | 关闭网络日志 |
+| `.metadata` | 仅保留请求标识、主机、方法、状态码和耗时，隐藏路径 |
+
+```swift
+@MainActor
+func makeDebugClient() -> CryoRequest {
+    CryoRequest { config in
+        config.baseURL = "https://api.example.com"
+        config.logging.level = .debug
+        config.logging.showHeaders = false       // 隐藏请求头
+        config.logging.showParameters = true     // 显示查询参数和请求体
+        config.logging.showResponse = true       // 显示响应
+        config.logging.bodyLimit = 2_000         // 每段最多 2000 个字符，默认 10000
+        config.logging.sensitiveKeys = ["address", "realName"] // 额外隐藏的字段
+        config.logging.showSSEData = false       // 默认不打印事件正文
+    }
+}
+```
+
+### 控制台打印示例
+
+沿用上面的 `CreateMember` 和 `Member`。下面只为对比日志级别创建客户端，实际项目在已有客户端设置一次即可。
+
+```swift
+@MainActor
+func printMember(level: CryoLogConfiguration.Level) async throws {
+    let api = CryoRequest { config in
+        config.baseURL = "https://api.example.com"
+        config.responseConfig = .standard(successCodes: [0])
+        config.logging.level = level
+        config.logging.showHeaders = false // 让输出更简短
+    }
+    let create = CryoEndpoint(path: "/members", description: "创建成员")
+    let member = try await api.request(create, parameters: CreateMember(name: "小林"))
+        .model(Member.self)
+    print("新成员", member.id, member.name) // 这一行由业务代码打印
+}
+```
+
+在异步函数中调用 `try await printMember(level: .debug)`。下面是本地模拟接口的实测输出，地址替换成了示例域名。时间、请求 ID 和耗时每次都会变化。
+
+**`.debug` 显示请求和原始响应。** 这里关闭了请求头显示。可以看到，虽然模型只取了 `id` 和 `name`，SDK 仍会打印完整响应中的 `code` 和 `message`。分隔线后的最后一行来自自己的 `print`。
+
+```text
+━━━━━━━━ CryoRequest ━━━━━━━━
+🟢 请求成功 创建成员 POST https://api.example.com/members HTTP 200 1ms
+完成时间 13:04:38.319 · ID D223C2AB-B045-40A7-A03C-157ED6C37174
+参数编码 JSON
+📤 请求体
+{
+  "name" : "小林"
+}
+📥 响应数据 application/json
+{
+  "code" : 0,
+  "data" : {
+    "id" : 7,
+    "name" : "小林"
+  },
+  "message" : "ok"
+}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+新成员 7 小林
+```
+
+**`.info` 只显示一行摘要。** 将调用改成 `try await printMember(level: .info)`。
+
+```text
+[CryoRequest] 🟢 请求成功 创建成员 POST https://api.example.com/members HTTP 200 3ms
+新成员 7 小林
+```
+
+**`.metadata` 隐藏接口路径和正文。** 请求 ID 可以用来区分并发请求。
+
+```text
+[CryoRequest 256A8D20-2A53-4A0D-BBF1-F24AC51A6F98] POST api.example.com HTTP 200 3ms
+新成员 7 小林
+```
+
+**`.error` 在成功时不输出 SDK 日志，`.off` 在失败时也不输出。** 这两种级别下，成功时都只看到下面这一行。Release 也会执行你自己写的 `print`。如果只想在调试时打印业务数据，把这行代码放进 `#if DEBUG` 和 `#endif` 之间。
+
+```text
+新成员 7 小林
+```
+
+### HTTP 200 为什么还会打印失败
+
+调用 `try await printMember(level: .error)` 时，如果后端返回下面的 JSON，`code` 为 1001，不满足成功码为 0 的规则。SDK 会记录业务失败，`model` 抛出错误，后面的 `print("新成员", ...)` 不会执行。
+
+```json
+{ "code": 1001, "message": "姓名已存在", "data": null }
+```
+
+```text
+━━━━━━━━ CryoRequest ━━━━━━━━
+🟠 业务失败 创建成员 POST https://api.example.com/members HTTP 200 4ms
+完成时间 13:04:38.352 · ID 43F89FC7-87F5-4917-B115-D6F66F21113C
+参数编码 JSON
+错误类型 business
+业务码 1001
+错误描述 姓名已存在
+📤 请求体
+{
+  "name" : "小林"
+}
+📥 响应数据 application/json
+{
+  "code" : 1001,
+  "data" : null,
+  "message" : "姓名已存在"
+}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+如果 `code` 为 0，但 `id` 返回字符串 `"seven"`，就会通过业务检查，在解码 `Member.id` 时失败。
+
+```json
+{ "code": 0, "data": { "id": "seven", "name": "小林" } }
+```
+
+下面是日志中的关键几行。解析路径只有 `id`，因为 `.standard` 已经取出了 `data`。
+
+```text
+🟣 解析失败 创建成员 POST https://api.example.com/members HTTP 200 5ms
+完成时间 13:04:38.359 · ID E5916528-CBCE-407A-8BF2-C62A812F8AA2
+参数编码 JSON
+错误类型 decoding
+类型不匹配，预期 Int，实际 String · 解析路径 id
+目标模型 Member
+```
+
+### 日志范围与隐私
+
+- 普通请求按每次读取的结果记录。一次请求先读 `json()` 再读 `model(...)` 会有两条日志。HTTP 200 仍可能是业务失败或解码失败。模型不匹配时可查看目标类型和字段路径，例如 `list[0].id`。
+- 只有确认当前凭证失效且已退出时才显示登录失效。游客请求收到 401 仍显示 HTTP 错误。
+- 非 JSON 正文、二进制文件和超过 256 KiB 的正文只显示字节数。SSE 开启事件正文后也只预览 JSON。单次流不打印原始数据块。
+- SDK 会隐藏常见的密码、Token、Cookie 等字段，但无法识别任意路径、自由文本或自定义字段中的隐私。调试敏感接口请使用 `.metadata` 或 `.off`，分享日志前请先检查内容。
