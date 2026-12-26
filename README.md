@@ -4,7 +4,7 @@
 
 用 `CryoEndpoint` 定义接口，用 `API.request(...)` 发送请求，最后用 `.model(...)` 或 `.models(...)` 读取结果。`API` 是示例中的客户端变量名。
 
-[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [按层级读取响应](#按层级读取响应) · [配置与覆盖](#配置与覆盖) · [请求预处理](#请求预处理) · [多个服务器](#多个服务器) · [请求去重与共享](#请求去重与共享) · [调试日志](#调试日志) · [打印示例](#控制台打印示例)
+[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [响应解析配置](#响应解析配置-responseconfig) · [按层级读取响应](#按层级读取响应) · [配置与覆盖](#配置与覆盖) · [请求预处理](#请求预处理) · [多个服务器](#多个服务器) · [请求去重与共享](#请求去重与共享) · [调试日志](#调试日志) · [打印示例](#控制台打印示例)
 
 ## 安装
 
@@ -179,6 +179,148 @@ func submitOrder(orderKey: String, productID: Int) async throws {
 ```
 
 传入 `"order-123"` 时，请求头为 `Idempotency-Key: order-123`。SDK 原样传值，不自动加引号、生成或保存标识。服务端负责识别重复请求并保证同一笔订单只创建一次。
+
+## 响应解析配置 responseConfig
+
+先看后端返回的**完整 JSON**。`responseConfig` 决定 SDK 如何判断业务成功、成功后从哪里读取数据、失败时显示哪段提示。`model` 和 `models` 再把选中的数据转换为 Swift 类型。
+
+| 服务器返回的结构 | 推荐配置 | `result.json()` 成功时读到的内容 |
+| --- | --- | --- |
+| `{"id":7,"name":"小林"}` | 默认 `.raw` | 完整对象 |
+| `{"code":0,"data":{"id":7,"name":"小林"}}` | `.standard(successCodes: [0])` | `{"id":7,"name":"小林"}` |
+| `{"code":0,"total":2,"list":[]}` | `.standard(successCodes: [0], dataKey: "")` | 包含 `code` 的完整对象 |
+| 成功标志位于 `meta.ok` 等嵌套字段 | 自定义 `CryoResponseConfiguration` | 由 `extractData` 决定 |
+
+### 全局配置标准响应
+
+假设 `GET /member` 返回以下 JSON。后端约定 `code` 为 0 或 200 都表示业务成功。
+
+```json
+{
+  "code": 0,
+  "message": "查询成功",
+  "data": { "id": 7, "name": "小林" }
+}
+```
+
+下面沿用上文的 `Member` 模型。`.standard(...)` 是 `CryoResponseConfiguration.standard(...)` 的简写。
+
+```swift
+@MainActor
+let directoryAPI = CryoRequest { config in
+    config.baseURL = "https://api.example.com"
+    config.responseConfig = .standard(
+        codeKey: "code",         // 从哪个字段读取业务码
+        successCodes: [0, 200],  // 业务码命中任意一个值即成功
+        messageKey: "message",   // 失败时从哪个字段读取提示
+        dataKey: "data"          // 成功后将哪个字段交给模型
+    )
+    // 字段名都使用默认值时，上面四行配置可简写为
+    // config.responseConfig = .standard(successCodes: [0, 200])
+}
+
+@MainActor
+func readMember() async throws {
+    let endpoint = CryoEndpoint(path: "/member", method: .get)
+    let member = try await directoryAPI.request(endpoint).model(Member.self)
+    print(member.id, member.name) // 7 小林
+}
+```
+
+| 参数 | 默认值 | 取值规则 |
+| --- | --- | --- |
+| `codeKey` | `"code"` | 接受整数或可转换为整数的字符串，例如 `0` 和 `"0"`。字段缺失或格式错误时业务判断失败 |
+| `successCodes` | 必填 | 填后端约定的业务成功码。即使 HTTP 状态是 200，业务码仍可能表示失败 |
+| `messageKey` | `"message"` | 业务失败时读取字符串提示，调用方可从 `CryoFailure.message` 获取 |
+| `dataKey` | `"data"` | 读取业务数据时，字段缺失会报错。字段值为 `null` 时保留 JSON null。传 `""` 则保留整包 |
+
+例如 HTTP 200 返回下面的内容，`40301` 不在成功码集合里。SDK 会在解码 `Member` 之前抛出业务错误，调用方能读到 `failure.businessCode` 为 `40301`、`failure.message` 为“暂无查看权限”。
+
+```json
+{ "code": 40301, "message": "暂无查看权限", "data": null }
+```
+
+### 单个接口换用另一组字段名
+
+假设同一服务器的 `/legacy/member` 使用 `status`、`msg` 和 `result`，且只有 1 表示成功。
+
+```json
+{
+  "status": 1,
+  "msg": "查询成功",
+  "result": { "member": { "id": 7, "name": "小林" } }
+}
+```
+
+只覆盖这个接口的 `responseConfig`。提取 `result` 后得到 `{"member":{"id":7,"name":"小林"}}`，所以局部路径写 `member`。
+
+```swift
+@MainActor
+func readLegacyMember() async throws {
+    let endpoint = CryoEndpoint(
+        path: "/legacy/member", method: .get,
+        responseConfig: .standard(
+            codeKey: "status", successCodes: [1],
+            messageKey: "msg", dataKey: "result"
+        )
+    )
+    let member = try await directoryAPI.request(endpoint)
+        .model(Member.self, keyPath: "member")
+    print(member.name) // 小林
+}
+```
+
+### 保留完整响应时如何选择
+
+假设 `/summary` 返回 `{"code":0,"total":2,"list":[]}`，而 `/public/member` 直接返回 `{"id":7,"name":"小林"}`。
+
+```swift
+@MainActor
+func readUnwrappedResponses() async throws {
+    // 有业务码，但没有 data 字段。校验 code 后从顶层读取 total。
+    let summary = CryoEndpoint(
+        path: "/summary", method: .get,
+        responseConfig: .standard(successCodes: [0], dataKey: "")
+    )
+    let total = try await directoryAPI.request(summary).model(Int.self, keyPath: "total")
+    print(total) // 2
+
+    // 没有业务码。仅此接口跳过全局业务判断，直接解码完整对象。
+    let direct = CryoEndpoint(path: "/public/member", method: .get, responseConfig: .raw)
+    let member = try await directoryAPI.request(direct).model(Member.self)
+    print(member.name) // 小林
+}
+```
+
+两种配置都保留 HTTP 校验。若接口已有标准配置，只想在某次读取时查看包含业务码的整包，直接用 `try await result.fullJSON()`，无需改接口配置。
+
+### 什么时候需要自定义规则
+
+`.standard` 的字段名只查找顶层键。`dataKey: "result.member"` 会查找名为 `result.member` 的键。要读取嵌套对象，可像上例一样先取 `result` 再用 `keyPath`。若连成功条件也在嵌套对象中，可以自己定义规则。
+
+```json
+{
+  "meta": { "ok": true, "hint": "查询成功" },
+  "payload": { "member": { "id": 7, "name": "小林" } }
+}
+```
+
+```swift
+@MainActor
+func readNestedMember() async throws {
+    let rule = CryoResponseConfiguration(
+        extractData: { json, _ in
+            // 校验成功后，只把 member 对象交给模型。
+            Result { try json["payload"]["member"].rawData() }
+        },
+        isSuccess: { json in json["meta"]["ok"].bool == true },
+        extractFailureReason: { json, _ in json["meta"]["hint"].string }
+    )
+    let endpoint = CryoEndpoint(path: "/nested/member", method: .get, responseConfig: rule)
+    let member = try await directoryAPI.request(endpoint).model(Member.self)
+    print(member.id, member.name) // 7 小林
+}
+```
 
 ## 按层级读取响应
 
