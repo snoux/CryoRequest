@@ -13,6 +13,7 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
     /// 将此实例赋给客户端配置的 ``CryoRequestConfiguration/authSession``。
     public static let shared = CryoSession()
 
+    nonisolated let flightScope = FlightScope()
     @ObservationIgnored private let observers = LoginObservers()
 
     /// 订阅已提交的登录状态。每个订阅独立，适合控制器或纯 Swift 对象。
@@ -146,6 +147,7 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
         refreshID = nil
         refreshUnavailable = false
         token = value
+        flightScope.rotate()
         revision = UUID()
         state = value == nil ? .unauthenticated : .authenticated
         let committed = revision

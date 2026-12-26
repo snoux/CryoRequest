@@ -1,10 +1,10 @@
 # CryoRequest
 
-**2.0.0 预发布** · Swift 网络请求库，基于 Alamofire 和 SwiftyJSON。2.0 系列由开发者借助 AI 迭代升级。
+**2.0.0 正式版** · Swift 网络请求库，基于 Alamofire 和 SwiftyJSON。2.0 系列由开发者借助 AI 迭代升级。
 
 用 `CryoEndpoint` 定义接口，用 `API.request(...)` 发送请求，最后用 `.model(...)` 或 `.models(...)` 读取结果。`API` 是示例中的客户端变量名。
 
-[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [按层级读取响应](#按层级读取响应) · [配置与覆盖](#配置与覆盖) · [调试日志](#调试日志) · [打印示例](#控制台打印示例)
+[安装](#安装) · [GET 每日简报](#get-每日简报) · [传参](#传参) · [POST 提交模型](#post-提交模型) · [按层级读取响应](#按层级读取响应) · [配置与覆盖](#配置与覆盖) · [请求预处理](#请求预处理) · [多个服务器](#多个服务器) · [请求去重与共享](#请求去重与共享) · [调试日志](#调试日志) · [打印示例](#控制台打印示例)
 
 ## 安装
 
@@ -430,8 +430,100 @@ let file = CryoEndpoint(path: "/file", method: .get,
 ```
 
 - **请求头** 默认优先接收 JSON，也接受其他格式。单次请求可传 `headers: [.accept(.png), .cacheControl(.noCache)]`。显式 Content-Type 优先，实际参数格式由 encoding 决定。
-- **请求拦截** 将实现 `CryoRequestAdapter` 的实例赋给 `config.requestAdapter`。单个接口用 `requestAdapter: .disabled` 跳过额外适配。
 - **登录会话** 登录成功后调用 `try session.login(token: token)`，退出时调用 `try session.logout()`。页面读取同一个会话的 `isLoggedIn`。公共示例接口无需配置凭证。
+
+## 请求预处理
+
+固定的平台信息用 `config.defaultHeaders`，只属于某笔订单的幂等标识用单次 `headers`。如果后端要求每次发送前重新获取时间戳，就用 `requestAdapter`。初始化客户端时只设置一次预处理器，SDK 在每次发送和重试前调用它。
+
+```swift
+import Foundation
+
+/// 后端要求每次请求都带当前 Unix 时间戳，单位为秒。
+struct TimestampAdapter: CryoRequestAdapter {
+    func adapt(_ request: URLRequest) async throws -> URLRequest {
+        var outgoing = request
+        let seconds = Int(Date().timeIntervalSince1970)
+        outgoing.setValue(String(seconds), forHTTPHeaderField: "Timestamp")
+        return outgoing // 返回修改后的请求，SDK 继续发送
+    }
+}
+
+@MainActor
+func makeShopClient() -> CryoRequest {
+    CryoRequest { config in
+        config.baseURL = "https://shop.example.com"
+        config.defaultHeaders.append(.init(name: "Platform", value: "iOS"))
+        config.requestAdapter = TimestampAdapter()
+    }
+}
+```
+
+同源接口默认继承。传入另一个 `requestAdapter` 就只执行该接口的预处理器。比如公共公告接口不需要时间戳，可以这样关闭。
+
+```swift
+let announcements = CryoEndpoint(path: "/news", method: .get, requestAdapter: .disabled)
+```
+
+此时仍会发送 `Platform: iOS`。预处理器收到的 `URLRequest` 已完成参数编码和按配置添加 Token 的步骤，返回原请求即可放行，抛错则阻止发送。不能修改目标源。`sendToken: false` 仅关闭自动携带凭证。
+
+## 多个服务器
+
+每个服务创建一个客户端。下面两个服务的成功码都是 0，并且明确共用同一套登录凭证。独立服务请分别配置会话。
+
+```swift
+@MainActor
+enum ShopAPI {
+    static let users = client("https://users.example.com")
+    static let orders = client("https://orders.example.com")
+
+    private static func client(_ base: String) -> CryoRequest {
+        CryoRequest { config in
+            config.baseURL = base
+            config.authSession = CryoSession.shared
+            config.responseConfig = .standard(successCodes: [0])
+        }
+    }
+
+    static func orderCount() async throws -> Int {
+        // 请求 https://orders.example.com/summary
+        // 完整响应 {"code":0,"data":{"total":2}}，最终得到 2。
+        let summary = CryoEndpoint(path: "/summary", method: .get)
+        return try await orders.request(summary).model(Int.self, keyPath: "total")
+    }
+}
+```
+
+## 请求去重与共享
+
+普通 `request` 默认每次独立发送。可以在 `config.duplicatePolicy` 设置默认策略，单个接口传 `duplicatePolicy` 覆盖。建议按接口开启。
+
+| 策略 | 同一请求还没结束时再次调用 |
+| --- | --- |
+| `.allow` | 每次都发送，默认行为 |
+| `.reject` | 拒绝后来的调用，返回 `CryoFailure.Kind.duplicate`，第一次继续执行 |
+| `.share` | 只发一次，多个调用者分别读取同一份响应 |
+
+```swift
+@MainActor
+func loadDashboard() async throws {
+    // 沿用上文的 GET /members 和完整响应示例。
+    let members = CryoEndpoint(path: "/members", method: .get, duplicatePolicy: .share)
+    let countRequest = memberAPI.request(members)
+    let teamRequest = memberAPI.request(members) // 前一个请求还在执行时共享
+
+    let total = try await countRequest.model(Int.self, keyPath: "page.total")
+    let team = try await teamRequest.model(String.self, keyPath: "team.name")
+    print(total, team) // 2 设计组
+}
+
+// 同一订单正在提交时，拒绝重复发送。仍须由后端保证幂等。
+let submitOnce = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
+```
+
+- **只共享进行中的请求**。完成后再调用会重新请求。不同客户端、策略、登录会话、方法、地址、超时、请求头、Cookie 或请求体会分开处理。共享时建议复用同一接口定义，底层鉴权和 HTTP 错误处理沿用首次请求的配置。
+- **独立取消**。使用 `teamRequest.cancel()` 或取消对应的 Swift 任务。其他调用者继续等待，最后一位取消才停止传输。直接操作底层 `teamRequest.request.cancel()` 会取消整次传输。
+- **动态请求独立发送**。自定义请求预处理器、编码器、Session 拦截器或无法确认凭证版本时，两种去重策略都不生效。比如租户 ID 每次动态读取，SDK 无法事先确认是否属于同一租户。可将已确定的租户 ID 通过单次 `headers` 传入。流式请求、SSE、上传和下载不参与去重。
 
 ## 调试日志
 

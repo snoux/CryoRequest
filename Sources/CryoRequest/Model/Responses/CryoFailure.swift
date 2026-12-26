@@ -27,6 +27,9 @@ public struct CryoFailure: LocalizedError, @unchecked Sendable {
         /// 请求被主动取消。
         case cancelled
 
+        /// 相同请求正在执行，本次请求被 .reject 拒绝，未发往服务器。
+        case duplicate
+
         /// 调用 业务解析系列 API 时未配置响应拦截器。
         case interceptorMissing
 

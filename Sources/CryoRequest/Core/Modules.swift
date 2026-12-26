@@ -1,9 +1,11 @@
 import Foundation
 import SwiftyJSON
 
-/// 在完成编码和凭证注入后处理请求，每次重试都会重新执行。
+/// 请求预处理器。适合每次发送前动态添加时间戳或按实际请求内容计算签名。
+/// SDK 先编码参数并按配置添加 Token，再调用 adapt。重试时会重新执行。
+/// 固定的公共请求头直接配置 defaultHeaders 即可。
 public protocol CryoRequestAdapter: Sendable {
-    /// 修改请求头、签名或参数。不得改变目标源。
+    /// 发送前检查或修改请求。返回原请求即可直接放行，不得更换协议、主机或端口。
     /// - Parameter request: 已编码的请求。关闭自动鉴权时仍会调用。
     /// - Returns: 最终要发送的请求。
     /// - Throws: 抛错会阻止发送。

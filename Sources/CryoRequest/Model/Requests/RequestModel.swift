@@ -41,6 +41,7 @@ public struct CryoEndpoint: Sendable {
     /// 接口说明（用于文档、调试等）
     var description: String = ""
     
+    var duplicatePolicy: CryoDuplicatePolicy?
     var credentials: CryoSession?
     var shouldSendToken: Bool?
     var extraAdapter: CryoRequestAdapter?
@@ -54,15 +55,18 @@ public struct CryoEndpoint: Sendable {
     ///   - method: HTTP 方法，默认 POST。
     ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
     ///   - timeout: 秒数，0 表示沿用客户端超时。
-    ///   - requestAdapter: 覆盖额外请求适配器，.disabled 跳过此步骤。
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
     ///   - description: 接口说明，不会发送到服务端。
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
+                duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
                 failureHandler: CryoFailureHandler = .inherited, description: String = "") {
+        self.duplicatePolicy = duplicatePolicy
         self.path = path
         self.useBaseURL = useBaseURL
         self.method = method
@@ -82,7 +86,8 @@ public struct CryoEndpoint: Sendable {
     ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
     ///   - timeout: 秒数，0 表示沿用客户端超时。
     ///   - authSession: 独立会话。跨源时只允许不同于默认会话的凭证，请使用固定可信地址。
-    ///   - requestAdapter: 覆盖额外请求适配器，.disabled 跳过此步骤。
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
     ///   - description: 接口说明，不会发送到服务端。
@@ -90,10 +95,11 @@ public struct CryoEndpoint: Sendable {
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 authSession: CryoSession,
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
+                duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
                 failureHandler: CryoFailureHandler = .inherited, description: String = "") {
         self.init(path: path, useBaseURL: useBaseURL, method: method, encoding: encoding, timeout: timeout,
-                  requestAdapter: requestAdapter, responseConfig: responseConfig,
+                  requestAdapter: requestAdapter, duplicatePolicy: duplicatePolicy, responseConfig: responseConfig,
                   failureHandler: failureHandler, description: description)
         credentials = authSession
     }
@@ -106,7 +112,8 @@ public struct CryoEndpoint: Sendable {
     ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
     ///   - timeout: 秒数，0 表示沿用客户端超时。
     ///   - sendToken: 是否自动发送可用凭证，false 仍执行自定义适配和响应解析。
-    ///   - requestAdapter: 覆盖额外请求适配器，.disabled 跳过此步骤。
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
     ///   - description: 接口说明，不会发送到服务端。
@@ -114,10 +121,11 @@ public struct CryoEndpoint: Sendable {
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 sendToken: Bool,
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
+                duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
                 failureHandler: CryoFailureHandler = .inherited, description: String = "") {
         self.init(path: path, useBaseURL: useBaseURL, method: method, encoding: encoding, timeout: timeout,
-                  requestAdapter: requestAdapter, responseConfig: responseConfig,
+                  requestAdapter: requestAdapter, duplicatePolicy: duplicatePolicy, responseConfig: responseConfig,
                   failureHandler: failureHandler, description: description)
         shouldSendToken = sendToken
     }
@@ -131,7 +139,8 @@ public struct CryoEndpoint: Sendable {
     ///   - timeout: 秒数，0 表示沿用客户端超时。
     ///   - sendToken: 是否自动发送可用凭证，false 仍执行自定义适配和响应解析。
     ///   - authSession: 独立会话。跨源时只允许不同于默认会话的凭证，请使用固定可信地址。
-    ///   - requestAdapter: 覆盖额外请求适配器，.disabled 跳过此步骤。
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
     ///   - description: 接口说明，不会发送到服务端。
@@ -140,10 +149,11 @@ public struct CryoEndpoint: Sendable {
                 sendToken: Bool,
                 authSession: CryoSession,
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
+                duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
                 failureHandler: CryoFailureHandler = .inherited, description: String = "") {
         self.init(path: path, useBaseURL: useBaseURL, method: method, encoding: encoding, timeout: timeout,
-                  requestAdapter: requestAdapter, responseConfig: responseConfig,
+                  requestAdapter: requestAdapter, duplicatePolicy: duplicatePolicy, responseConfig: responseConfig,
                   failureHandler: failureHandler, description: description)
         shouldSendToken = sendToken
         credentials = authSession

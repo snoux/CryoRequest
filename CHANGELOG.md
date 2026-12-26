@@ -1,9 +1,11 @@
 # Changelog
 
-## CryoRequest 2.0.0 预发布
+## CryoRequest 2.0.0
 
 本次为破坏性更新。最低版本为 iOS 17、macOS 14、tvOS 17 和 watchOS 10，使用 Swift 5.10 或更高版本。
 
+- 普通请求支持 `duplicatePolicy`。默认独立发送，`.reject` 拒绝重复发送，`.share` 共享进行中的请求，支持独立取消。
+- 支持 `.idempotencyKey(orderKey)`，Debug 默认隐藏幂等标识。补充请求预处理和多服务器示例。
 - Debug 默认打印脱敏网络日志，支持错误详情、单行摘要和关闭选项。区分 HTTP、业务、登录失效与模型解码错误，支持字段路径定位。Release 不输出网络日志。
 - SwiftPM 包、产品、模块和客户端统一为 `CryoRequest`，配置类型为 `CryoRequestConfiguration`。
 - `CryoParameterEncoding` 支持 automatic、query、json、form 和 custom。GET、HEAD、DELETE 默认追加到 URL，其他方法默认发送 JSON。普通请求、单次流和 SSE 支持字典或 Encodable 模型。

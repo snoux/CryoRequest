@@ -16,9 +16,17 @@ import Alamofire
 ///     .model(User.self) { user in ... }
 /// ```
 public struct CryoResult: Sendable {
-    /// Alamofire 请求对象
+    /// 底层请求。直接调用 request.cancel() 会取消所有共享者，请优先使用当前结果的 cancel()。
     public let request: DataRequest
     let consumers = RequestConsumers()
+    let ticket: FlightTicket?
+    private let rejection: CryoFailure?
+
+    /// 取消本次调用的读取。共享时仅当最后一位调用者取消才停止底层请求。
+    public func cancel() {
+        if let ticket { ticket.cancel() } else { request.cancel() }
+    }
+
     private let session: Session
     private let logging: CryoLogConfiguration
     private let started = ProcessInfo.processInfo.systemUptime
@@ -36,8 +44,11 @@ public struct CryoResult: Sendable {
         request: DataRequest,
         session: Session = .default, logging: CryoLogConfiguration = .init(),
         interceptor: CryoRequestIntercepting? = nil,
-        authenticationContext: RequestAuthenticationContext? = nil
+        authenticationContext: RequestAuthenticationContext? = nil,
+        ticket: FlightTicket? = nil, rejection: CryoFailure? = nil
     ){
+        self.ticket = ticket
+        self.rejection = rejection
         self.request = request
         self.session = session
         self.logging = logging
@@ -80,6 +91,7 @@ public protocol CryoError: Error {
     var localizedDescription: String { get }
 }
 
+extension CryoFailure: CryoError {}
 extension AFError: CryoError {}
 extension DecodingError: CryoError {}
 
@@ -217,7 +229,13 @@ extension CryoResult {
         failure: @escaping (CryoFailure) -> Void
     ) {
         consumers.retainCallback()
+        let listener = ticket?.observe { failure(CryoFailure(kind: .cancelled, message: "请求已取消")) }
         request.response { response in
+            if let listener, self.ticket?.finish(listener) != true { return }
+            if let error = self.rejection {
+                self.emitFailure(error, request: nil, localFailure: failure)
+                return
+            }
             if self.emitRecordedHTTPFailure(response, localFailure: failure) { return }
             let originalData = response.data
             let urlRequest = response.request ?? self.request.request
@@ -314,7 +332,10 @@ extension CryoResult {
     func readRaw<T>(_ transform: @escaping (Data) throws -> T, success: @escaping (T) -> Void,
                     failed: @escaping (CryoError) -> Void) {
         consumers.retainCallback()
+        let listener = ticket?.observe { failed(CryoFailure(kind: .cancelled, message: "请求已取消")) }
         request.responseData { response in
+            if let listener, self.ticket?.finish(listener) != true { return }
+            if let error = self.rejection { failed(error); return }
             do {
                 let value = try transform(response.result.get())
                 self.logResult()

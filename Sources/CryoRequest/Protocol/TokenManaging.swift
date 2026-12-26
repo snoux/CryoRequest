@@ -37,6 +37,7 @@ public extension CryoTokenManaging {
 
 /// 线程安全的 token 存储 Actor，封装单实例 Token。
 actor TokenStorageActor {
+    nonisolated let flightScope = FlightScope()
     private var token: String?
 
     /// 创建 Token 存储。
@@ -53,5 +54,6 @@ actor TokenStorageActor {
     /// 设置 token
     func set(_ newToken: String?) {
         token = newToken
+        flightScope.rotate()
     }
 }

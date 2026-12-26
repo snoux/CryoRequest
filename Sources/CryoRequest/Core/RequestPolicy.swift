@@ -44,6 +44,7 @@ struct RequestPolicy {
     let response: CryoRequestIntercepting
     let adapter: InterceptorAdapter
     let context: RequestAuthenticationContext?
+    let sendsToken: Bool
     let tokens: CryoTokenManaging
     let extra: CryoRequestAdapter?
 
@@ -55,6 +56,7 @@ struct RequestPolicy {
         let trusted = same || (!model.useBaseURL && independent != nil
             && independent !== config.authSession && independent !== (config.tokenManager as? CryoSession))
         let authenticated = trusted && target != nil && (model.shouldSendToken ?? config.sendToken)
+        sendsToken = authenticated
         let selectedSession = independent ?? config.authSession
         tokens = authenticated ? (selectedSession ?? config.tokenManager) : CryoDefaultTokenManager()
         let additional = model.extraAdapter ?? (same ? config.requestAdapter : nil)

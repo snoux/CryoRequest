@@ -17,12 +17,14 @@ final class RequestConsumers: @unchecked Sendable {
         lock.unlock()
     }
 
-    func release(_ request: Request, cancelled: Bool) {
+    func release(_ request: Request, cancelled: Bool, ticket: FlightTicket? = nil) {
         lock.lock()
         count -= 1
         let shouldCancel = cancelled && count == 0
         lock.unlock()
-        if shouldCancel { request.cancel() }
+        if shouldCancel {
+            if let ticket { ticket.cancel() } else { request.cancel() }
+        }
     }
 }
 
@@ -30,7 +32,7 @@ extension CryoResult {
     /// 每个订阅独立结束，晚到的回调由已终止的 continuation 忽略。
     func awaitResponse<Value>(_ register: (AsyncThrowingStream<Value, Error>.Continuation) -> Void) async throws -> Value {
         consumers.acquire()
-        defer { consumers.release(request, cancelled: Task.isCancelled) }
+        defer { consumers.release(request, cancelled: Task.isCancelled, ticket: ticket) }
         try Task.checkCancellation()
         let values = AsyncThrowingStream<Value, Error> { continuation in
             RequestConsumers.$registeringAsync.withValue(true) { register(continuation) }

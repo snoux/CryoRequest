@@ -169,6 +169,7 @@ public struct CryoResponseConfiguration: CryoResponseConfigurable, @unchecked Se
 ///
 /// 通过 actor 保证并发安全，可自定义 token 刷新策略。
 open class CryoDefaultTokenManager: CryoTokenManaging, @unchecked Sendable {
+    var flightScope: FlightScope { storage.flightScope }
     private let storage: TokenStorageActor
 
     /// 初始化，可指定初始 token

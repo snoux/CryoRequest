@@ -18,12 +18,16 @@ public struct CryoRequestConfiguration: Sendable {
     public var authSession: CryoSession?
     /// 自动携带凭证的全局默认值，关闭时仍会执行请求适配。
     public var sendToken = true
-    /// 同源请求在自动鉴权后执行的额外适配器。
+    /// 全局请求预处理器。发送前动态添加时间戳、租户标识或签名，重试时重新执行。
+    /// 固定请求头使用 defaultHeaders，单次请求头使用 headers。默认关闭，仅同源接口继承。
     public var requestAdapter: CryoRequestAdapter = .disabled
     /// 客户端业务规则。默认读取完整响应。
     public var responseConfig: CryoResponseConfigurable = .raw
     /// 普通错误和登录失效分发规则。
     public var failureHandler: CryoFailureHandler = .init()
+    /// 相同的普通请求尚未完成时，选择独立发送、拒绝或共享。默认独立发送。
+    /// 自定义请求预处理器、编码器、凭证管理器或 Session 拦截器可能动态改变请求，详见 CryoDuplicatePolicy。
+    public var duplicatePolicy: CryoDuplicatePolicy = .allow
     /// 默认超时时间（秒）
     public var defaultTimeout: TimeInterval
     /// 未配置 authSession 时的备用凭证来源。仅管理 Token，不处理登录状态。
@@ -48,7 +52,7 @@ public struct CryoRequestConfiguration: Sendable {
 
 /// HTTP 和事件流客户端。初始化后配置固定，登录状态由会话实时维护。
 public class CryoRequest {
-    /// 内部持有的 ``CryoRequestConfiguration`` 实例，所有网络操作都将基于此配置。
+    private let flights = RequestFlights()
     private let configurationActor: CryoRequestConfiguration
 
     /// 使用指定的配置初始化 `CryoRequest` 实例。
@@ -125,19 +129,33 @@ public extension CryoRequest {
     /// - Returns: 已启动的请求。参数编码失败通过结果对象报告。
     func request<T: Encodable>(_ endpoint: CryoEndpoint, parameters: T,
                  headers: [HTTPHeader] = []) -> CryoResult {
-        request(endpoint, payload: RequestParameters(parameters), headers: headers)
+        let sorted = (endpoint.duplicatePolicy ?? getConfiguration().duplicatePolicy) != .allow
+        return request(endpoint, payload: RequestParameters(parameters, sorted: sorted), headers: headers)
     }
 
     private func request(_ endpoint: CryoEndpoint, payload: RequestParameters, headers: [HTTPHeader]) -> CryoResult {
         let config = getConfiguration()
         let policy = RequestPolicy(endpoint, config: config, headers: headers)
-        let prepared = PreparedRequest(endpoint, config: config, headers: policy.headers, parameters: payload)
+        let mode = endpoint.duplicatePolicy ?? config.duplicatePolicy
+        let prepared = PreparedRequest(endpoint, config: config, headers: policy.headers,
+                                       parameters: payload, sorted: mode != .allow)
+        let logging = config.logging.scoped(to: endpoint)
+        if mode != .allow, let key = FlightKey(prepared, endpoint, config, policy, mode) {
+            return flights.join(key, policy: policy, session: config.session, logging: logging) {
+                self.start(prepared, config, policy)
+            }
+        }
+        return CryoResult(request: start(prepared, config, policy), session: config.session, logging: logging,
+                          interceptor: policy.response, authenticationContext: policy.context)
+    }
+
+    private func start(_ prepared: PreparedRequest, _ config: CryoRequestConfiguration,
+                       _ policy: RequestPolicy) -> DataRequest {
         let request = config.session.request(prepared, interceptor: policy.adapter)
             .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
             .validate()
         if !config.session.startRequestsImmediately { request.resume() }
-        return CryoResult(request: request, session: config.session, logging: config.logging.scoped(to: endpoint),
-                          interceptor: policy.response, authenticationContext: policy.context)
+        return request
     }
 
     /// 发起单次流式请求，返回后可通过 dataStream() 消费数据。
