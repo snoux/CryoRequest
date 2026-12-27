@@ -87,15 +87,29 @@ struct ContentView: View {
 
 ## 按模块组织接口
 
-接口较多时，推荐在 App 中按业务分组。以虚构的读书会 App 为例，图书搜索用 `.books.search`，成员列表用 `.club.members`。每个模块的接口和扩展放在同一个 Swift 文件里。
+以读书会 App 为例，图书搜索用 `.books.search`，成员列表用 `.club.members`。每个模块的接口和扩展放在同一个 Swift 文件里。
+
+多个接口共用 `/books` 时，在模块内定义一次 `basePath`。客户端的 `baseURL` 末尾不带 `/`，模块的 `basePath` 以 `/` 开头、末尾不带 `/`。
 
 ```swift
 // BookAPI.swift
 import CryoRequest
 
 enum BookAPI {
-    /// 按书名搜索图书
-    static let search = CryoEndpoint(path: "/books/search", method: .get)
+    /// 图书模块的公共路径
+    private static let basePath = "/books"
+
+    /// "search" 和 "/search" 都生成 "/books/search"。
+    private static func path(_ route: String) -> String {
+        let suffix = route.drop(while: { $0 == "/" })
+        return suffix.isEmpty ? basePath : "\(basePath)/\(suffix)"
+    }
+
+    /// 按书名搜索图书，GET /books/search
+    static let search = CryoEndpoint(path: path("search"), method: .get)
+
+    /// 新书列表，GET /books/new
+    static let newArrivals = CryoEndpoint(path: path("new"), method: .get)
 }
 
 extension CryoEndpoint {
@@ -103,6 +117,8 @@ extension CryoEndpoint {
     static var books: BookAPI.Type { BookAPI.self }
 }
 ```
+
+只有一个接口时，直接写路径即可。
 
 ```swift
 // ClubAPI.swift
