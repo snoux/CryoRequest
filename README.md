@@ -2,7 +2,7 @@
 
 Swift 网络请求库。发请求、取 JSON、解码模型，也支持统一拦截、上传下载和 SSE 订阅。
 
-[快速开始](#快速开始) · [传参](#传参) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志)
+[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志)
 
 ## 快速开始
 
@@ -84,6 +84,57 @@ struct ContentView: View {
 ```
 
 **调用 `request()` 后，准备完成就会自动发送。** 下单、删除等操作可以提前定义 `CryoEndpoint`，等用户确认后再调用 `request()`。
+
+## 按模块组织接口
+
+接口较多时，推荐在 App 中按业务分组。以虚构的读书会 App 为例，图书搜索用 `.books.search`，成员列表用 `.club.members`。每个模块的接口和扩展放在同一个 Swift 文件里。
+
+```swift
+// BookAPI.swift
+import CryoRequest
+
+enum BookAPI {
+    /// 按书名搜索图书
+    static let search = CryoEndpoint(path: "/books/search", method: .get)
+}
+
+extension CryoEndpoint {
+    /// 图书
+    static var books: BookAPI.Type { BookAPI.self }
+}
+```
+
+```swift
+// ClubAPI.swift
+import CryoRequest
+
+enum ClubAPI {
+    /// 读书会成员列表
+    static let members = CryoEndpoint(path: "/members", method: .get)
+}
+
+extension CryoEndpoint {
+    /// 读书会
+    static var club: ClubAPI.Type { ClubAPI.self }
+}
+```
+
+`request` 的第一个参数是 `CryoEndpoint`，因此可以省略类型名，直接从 `.` 开始选择模块。下面沿用快速开始里的 `API` 和 `Member`。
+
+```swift
+func searchBooks(keyword: String) async throws {
+    // 搜索“星空”，假设返回 {"code":0,"data":{"total":3}}。
+    let result = try await API.request(.books.search, parameters: ["q": keyword]).json()
+    print(result["total"].intValue) // 3
+}
+
+func loadClubMembers() async throws -> [Member] {
+    // 沿用客户端的响应规则，从 data.list 读取成员。
+    try await API.request(.club.members).models(Member.self, keyPath: "list")
+}
+```
+
+如果习惯直接写 `API.request(ClubAPI.members)`，可以省去 `extension CryoEndpoint`。
 
 ## 传参
 
@@ -184,36 +235,11 @@ func showMembers() {
 
 ## 响应规则
 
-| 接口返回的结构 | 推荐写法 |
-| --- | --- |
-| 直接返回对象或数组 | `.raw`，从完整响应取值，也是客户端默认值 |
-| 业务码、提示、数据都在顶层 | `.standard(...)`，填写顶层字段名 |
-| 同一份响应要取多个字段 | 提取公共的上层对象，再用 `keyPath` 选字段 |
-| 每次都取同一层对象或数组 | 在接口的 `extractData` 中直接取出目标，调用时省略 `keyPath` |
-| 业务码或错误提示也在多层对象中 | `CryoResponseConfiguration`，自定义判断和提取方式 |
+**一种返回格式定义一份规则。** 创建客户端时指定默认规则，普通接口直接用。个别接口格式不同，再用 `responseConfig` 单独指定。
 
-### 只有字段名不同
+### 定义常用规则
 
-```swift
-// /profile 返回 {"status":1,"msg":"成功","result":{"name":"小明"}}。
-let profile = CryoEndpoint(
-    path: "/profile", method: .get,
-    responseConfig: .standard(
-        codeKey: "status", successCodes: [1], messageKey: "msg", dataKey: "result"
-    )
-)
-
-func loadProfileName() async throws -> String {
-    // status 为 1 时，从 result 中读取 name，得到“小明”。
-    try await API.request(profile).model(String.self, keyPath: "name")
-}
-```
-
-`.standard` 的字段名只匹配顶层键。若列表位于 `result.page.list`，写 `dataKey: "result"` 和 `keyPath: "page.list"`。需要校验业务码并保留整包时，写 `dataKey: ""`。
-
-### 业务码和数据都在多层对象中
-
-假设 `GET /directory` 返回以下 JSON。成功看 `meta.status`，失败提示看 `meta.hint`，数据从 `payload.page` 开始读。
+假设个人资料服务返回 `{"status":1,"msg":"成功","result":{"name":"小明"}}`，通讯录服务返回下面的分页数据。
 
 ```json
 {
@@ -230,94 +256,109 @@ func loadProfileName() async throws -> String {
 }
 ```
 
+可以把这两份配置放在项目的 `ResponseRules.swift` 中，供不同客户端和接口复用。
+
 ```swift
-// 这几个闭包收到的 json 都是完整响应。
-let directoryRule = CryoResponseConfiguration(
-    extractData: { json, _ in
-        // 业务成功后取出 page，后续 keyPath 从这里开始。
-        Result { try json["payload"]["page"].rawData() }
-    },
-    isSuccess: { json in
-        json["meta"]["status"].int == 1 // 只有 1 表示成功
-    },
-    extractFailureReason: { json, _ in
-        json["meta"]["hint"].string // 失败时交给 error.message
-    },
-    extractBusinessCode: { json, _ in
-        json["meta"]["status"].int // 失败时交给 error.businessCode
-    }
+import CryoRequest
+
+// 个人资料服务。status 为 1 时读取 result，失败时读取 msg。
+let profileRule: CryoResponseConfiguration = .standard(
+    codeKey: "status", successCodes: [1], messageKey: "msg", dataKey: "result"
+)
+
+// 通讯录服务。业务码和提示在 meta 中，成功后取出整页。
+let pageRule = CryoResponseConfiguration(
+    extractData: { json, _ in Result { try json["payload"]["page"].rawData() } },
+    isSuccess: { $0["meta"]["status"].int == 1 },
+    extractFailureReason: { json, _ in json["meta"]["hint"].string },
+    extractBusinessCode: { json, _ in json["meta"]["status"].int }
 )
 ```
 
-### 提取整页，分别读取列表和总数
+`.standard` 只匹配顶层字段名。需要校验业务码并保留整包时用 `dataKey: ""`。直接返回对象或数组时用 `.raw`。
 
-把规则传给 `CryoEndpoint`。下面只有 `/directory` 使用新规则，`/members` 仍按客户端的 `code == 0` 处理。
+### 给每个客户端指定默认规则
 
 ```swift
-let directory = CryoEndpoint(
-    path: "/directory", method: .get,
-    responseConfig: directoryRule, // 仅替换此接口的响应规则
-    failureHandler: .silent       // 关闭公共错误通知，由当前页面提示
-)
+// 两个服务器各用自己的响应格式。返回格式相同的服务器可以共用一份规则。
+let profileAPI = CryoRequest {
+    $0.baseURL = "https://profile.example.com"
+    $0.responseConfig = profileRule
+}
+
+let directoryAPI = CryoRequest {
+    $0.baseURL = "https://directory.example.com"
+    $0.responseConfig = pageRule
+}
+```
+
+### 普通接口直接取值
+
+```swift
+// 接口只写路径和方法，响应规则由发送请求的客户端提供。
+let profile = CryoEndpoint(path: "/profile", method: .get)
+let directory = CryoEndpoint(path: "/directory", method: .get)
+
+func loadProfileName() async throws -> String {
+    // profileRule 已经取出 result，读取 name 得到“小明”。
+    try await profileAPI.request(profile).model(String.self, keyPath: "name")
+}
 
 func readDirectoryPage() async throws {
-    let result = API.request(directory)
-    // 两个路径都从 payload.page 开始，共用一次请求。
+    // pageRule 已经取出 payload.page，列表和总数共用一次请求。
+    let result = directoryAPI.request(directory)
     let rows = try await result.models(Member.self, keyPath: "list")
     let total = try await result.model(Int.self, keyPath: "total")
     print(rows.map(\.name), total) // ["小明", "小林"] 2
 }
 ```
 
-如果所有接口都用这套格式，把 `directoryRule` 定义放在客户端之前，在第 2 步设置 `$0.responseConfig = directoryRule` 即可。
-
 ## 单接口拦截
 
-**只想拿成员数组时，让拦截器直接取出 `payload.page.list`。** 沿用上面的 [`/directory` 响应](#业务码和数据都在多层对象中)，下面给这个接口单独定义成功条件、失败提示和取值层级。
+如果通讯录服务的某个接口返回个人资料格式，给它传 `responseConfig: profileRule` 即可。只有像 `responseConfig: .standard(successCodes: [0])` 这样的简单规则才建议直接写在接口里。
+
+### 只取列表，省略 keyPath
+
+沿用[通讯录的分页响应](#定义常用规则)。如果页面只要成员数组，先在 `ResponseRules.swift` 中定义一份列表规则，其他列表接口也可以复用。
 
 ```swift
-let directoryList = CryoEndpoint(
-    path: "/directory", method: .get,
-    responseConfig: CryoResponseConfiguration(
-        extractData: { json, _ in
-            // 成功后直接返回数组，调用处无需再写 keyPath。
-            Result { try json["payload"]["page"]["list"].rawData() }
-        },
-        isSuccess: { json in
-            // 业务码必须为 1，且 list 必须是数组。空数组也算成功。
-            json["meta"]["status"].int == 1 && json["payload"]["page"]["list"].type == .array
-        },
-        extractFailureReason: { json, _ in
-            if json["meta"]["status"].int != 1 {
-                return json["meta"]["hint"].string ?? "获取成员失败"
-            }
-            // HTTP 错误也可能带 JSON。列表有效时保留 SDK 的 HTTP 错误提示。
-            return json["payload"]["page"]["list"].type == .array ? nil : "成员列表缺失或格式错误"
-        },
-        extractBusinessCode: { json, _ in
-            json["meta"]["status"].int // 失败时可通过 error.businessCode 读取
+// 只有 status 为 1 且 list 是数组才算成功。空数组也算成功。
+let listRule = CryoResponseConfiguration(
+    extractData: { json, _ in Result { try json["payload"]["page"]["list"].rawData() } },
+    isSuccess: { json in
+        json["meta"]["status"].int == 1 && json["payload"]["page"]["list"].type == .array
+    },
+    extractFailureReason: { json, _ in
+        // 业务失败用服务端提示，列表格式错误用本地提示。
+        if json["meta"]["status"].int != 1 {
+            return json["meta"]["hint"].string ?? "获取列表失败"
         }
-    )
+        return json["payload"]["page"]["list"].type == .array ? nil : "成员列表缺失或格式错误"
+    },
+    extractBusinessCode: { json, _ in json["meta"]["status"].int }
 )
+```
+
+接口定义只引用规则名。
+
+```swift
+// 这个接口直接取出 payload.page.list，其他接口仍使用 pageRule。
+let directoryList = CryoEndpoint(path: "/directory", method: .get, responseConfig: listRule)
 
 func loadDirectoryList() async throws -> [Member] {
-    // 上例得到小明和小林两条记录。失败时由调用方 catch 处理。
-    try await API.request(directoryList).models(Member.self)
+    // 直接得到小明和小林两条成员记录。
+    try await directoryAPI.request(directoryList).models(Member.self)
 }
 ```
 
-| HTTP 200 时的返回内容 | 这条规则的结果 |
-| --- | --- |
-| `status = 1`，`list` 为示例中的数组 | 返回两位成员 |
-| `status = 1`，`list = []` | 返回空数组 |
-| `status = 1`，`list` 缺失或类型错误 | 业务失败，提示“成员列表缺失或格式错误” |
-| `status = 403`，`hint = "无权查看"` | 业务失败，`error.businessCode` 为 403，`error.message` 为“无权查看” |
+| 选择的规则 | 提取的数据 | 读取成员列表 |
+| --- | --- | --- |
+| 默认 `pageRule` | `payload.page` | `.models(Member.self, keyPath: "list")` |
+| 单接口 `listRule` | `payload.page.list` | `.models(Member.self)` |
 
-**先校验 HTTP，再判断业务，最后解码模型。** `isSuccess` 返回 `false` 时会提取错误信息并停止取值。业务成功后，如果数组元素无法解码为 `Member`，仍会报解码错误。
+`listRule` 收到 `status = 403`、`hint = "无权查看"` 时，`error.businessCode` 为 403，`error.message` 为“无权查看”。若列表中某一项无法转成 `Member`，则报解码错误。
 
-同一路径可以有不同的 `CryoEndpoint` 定义。使用 `directory` 就取整页，使用 `directoryList` 就取列表。若 `extractData` 直接返回单个成员对象，调用 `.model(Member.self)` 同样可以省略 `keyPath`。
-
-**接口的 `responseConfig` 整体替换客户端的响应规则。** 自定义规则只写 `extractData` 时，默认业务判断为成功。需要校验业务码时，请同时提供 `isSuccess`。
+**单接口规则会整体替换客户端的响应规则。** 自定义规则只写 `extractData` 时默认业务成功，需要校验业务码时请同时配置 `isSuccess`。
 
 ## 拦截与登录
 
@@ -335,13 +376,13 @@ struct TimestampAdapter: CryoRequestAdapter {
 }
 
 @MainActor
-func makeClient(baseURL: String, session: CryoSession) -> CryoRequest {
+func makeClient(baseURL: String, session: CryoSession, rule: CryoResponseConfiguration) -> CryoRequest {
     CryoRequest {
         $0.baseURL = baseURL
         $0.authSession = session // 登录后自动带上当前 Token
         $0.defaultHeaders.append(.init(name: "Platform", value: "iOS"))
         $0.requestAdapter = TimestampAdapter()
-        $0.responseConfig = .standard(successCodes: [0])
+        $0.responseConfig = rule // 共用登录和请求处理逻辑，分别指定响应规则
         $0.failureHandler = .init(
             onSessionExpired: { print("请重新登录", $0.message) },
             onFailure: { print($0.message) }
@@ -351,8 +392,8 @@ func makeClient(baseURL: String, session: CryoSession) -> CryoRequest {
 
 // 只有两个服务都接受同一个 Token 时，才给它们传入同一个 session。
 @MainActor let session = CryoSession()
-@MainActor let users = makeClient(baseURL: "https://users.example.com", session: session)
-@MainActor let orders = makeClient(baseURL: "https://orders.example.com", session: session)
+@MainActor let users = makeClient(baseURL: "https://users.example.com", session: session, rule: profileRule)
+@MainActor let orders = makeClient(baseURL: "https://orders.example.com", session: session, rule: pageRule)
 ```
 
 ### 登录与多服务器
@@ -393,7 +434,7 @@ func loadReport() async throws -> Int {
 | 登录凭证 | `sendToken: false` 关闭自动携带，`authSession: otherSession` 指定独立会话 | 同源请求沿用客户端设置 |
 | 发送前处理 | `requestAdapter: TimestampAdapter()` 替换，`.disabled` 跳过 | 同源请求沿用客户端预处理器 |
 | 重复请求 | `duplicatePolicy: .share`、`.reject` 或 `.allow` | 沿用客户端策略，默认独立发送 |
-| 响应判断和取值 | `responseConfig: directoryRule` 自定义，`.raw` 读取整包 | 沿用客户端响应规则 |
+| 响应判断和取值 | `responseConfig: pageRule` 自定义，`.raw` 读取整包 | 沿用客户端响应规则 |
 | 错误通知 | `failureHandler: .init(...)` 自定义，`.silent` 关闭公共通知 | 沿用客户端错误处理 |
 | 调试说明 | `description: "公开报表"` | 留空，说明不会发给服务器 |
 
