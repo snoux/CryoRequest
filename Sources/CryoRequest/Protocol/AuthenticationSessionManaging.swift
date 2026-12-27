@@ -1,3 +1,4 @@
+import os
 import Foundation
 
 /// 应用认证状态。
@@ -144,44 +145,44 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
 }
 
 /// 为请求保存认证 revision 的内部线程安全上下文。
-final class RequestAuthenticationContext: @unchecked Sendable {
-    private let lock = NSLock()
-    private var refreshed = false
-    var didRefresh: Bool { lock.withLock { refreshed } }
-    func markRefreshed() { lock.withLock { refreshed = true } }
-    private var storedRevision: UUID?
-    private var finalHTTPFailure: (failure: CryoFailure, consumed: Bool)?
+final class RequestAuthenticationContext: Sendable {
+    /// 记录一次传输的认证过程，所有订阅复用。
+    private struct State: Sendable {
+        /// 当前传输是否成功刷新过凭证。
+        var refreshed = false
+        /// 首次适配时绑定的登录版本。
+        var revision: UUID?
+        /// 重试决策结束后记录的 HTTP 失败与通知决定。
+        var finalHTTPFailure: (failure: CryoFailure, consumed: Bool)?
+    }
+    /// 使适配器和响应处理器可以同步访问同一份记录。
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    /// 仅用于标记实际发生过的刷新。
+    var didRefresh: Bool { state.withLock { $0.refreshed } }
+    /// 刷新成功后设置标记，后续重试保留它。
+    func markRefreshed() { state.withLock { $0.refreshed = true } }
 
     /// 记录最终 HTTP 结果，供同一请求的多个响应订阅者复用失效处理决定。
     func record(_ failure: CryoFailure, consumed: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        finalHTTPFailure = (failure, consumed)
+        state.withLock { $0.finalHTTPFailure = (failure, consumed) }
     }
 
     /// 只复用已完成重试决策的 HTTP 失败，不替换其他错误或取消结果。
     func recordedHTTPFailure(status: Int?) -> (failure: CryoFailure, consumed: Bool)? {
         guard let status else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        guard finalHTTPFailure?.failure.statusCode == status else { return nil }
-        return finalHTTPFailure
+        return state.withLock {
+            guard $0.finalHTTPFailure?.failure.statusCode == status else { return nil }
+            return $0.finalHTTPFailure
+        }
     }
 
-    /// 请求首次适配时记录认证 revision；重试不会覆盖初始 revision。
+    /// 请求首次适配时记录认证 revision，重试不会覆盖初始 revision。
     func captureIfNeeded(_ revision: UUID) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard storedRevision == nil else { return }
-        storedRevision = revision
+        state.withLock { if $0.revision == nil { $0.revision = revision } }
     }
 
     /// 返回请求首次适配时记录的认证 revision。
-    var revision: UUID? {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedRevision
-    }
+    var revision: UUID? { state.withLock { $0.revision } }
 }
 
 /// 为拦截器提供可选认证会话状态管理器。

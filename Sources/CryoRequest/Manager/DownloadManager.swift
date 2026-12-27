@@ -9,7 +9,7 @@ import Photos
 /// 下载任务的状态枚举。
 ///
 /// 定义了下载任务在其生命周期中可能经历的各种状态。
-public enum CryoDownloadState: String {
+public enum CryoDownloadState: String, Sendable {
     /// 任务处于等待状态，尚未开始下载或已完成。
     case idle
     /// 任务正在进行下载。
@@ -28,7 +28,7 @@ public enum CryoDownloadState: String {
 /// 批量或全部下载任务的整体状态枚举。
 ///
 /// 用于表示一组下载任务的聚合状态，方便UI层进行整体展示和控制。
-public enum CryoDownloadBatchState: String {
+public enum CryoDownloadBatchState: String, Sendable {
     /// 没有下载任务，或者所有任务都处于非活动状态。
     case idle
     /// 所有未完成的任务都在下载中。
@@ -43,7 +43,7 @@ public enum CryoDownloadBatchState: String {
 /// 下载任务的信息结构体。
 ///
 /// 该结构体用于管理和展示下载任务的关键信息，实现了 `Identifiable` 和 `Equatable` 协议，方便在SwiftUI等框架中使用。
-public struct CryoDownloadTask: Identifiable, Equatable {
+public struct CryoDownloadTask: Identifiable, Equatable, Sendable {
     public static func == (lhs: CryoDownloadTask, rhs: CryoDownloadTask) -> Bool {
         lhs.id == rhs.id
     }
@@ -61,8 +61,14 @@ public struct CryoDownloadTask: Identifiable, Equatable {
     public var state: CryoDownloadState
     /// 关联的Alamofire下载请求对象。
     public var response: DownloadRequest?
+    /// 最近一次下载、写入或账号错误。重新排队时清空。
+    public internal(set) var failure: CryoFailure?
+    /// 入队账号边界，用于拒绝跨账号继续。
+    var generation: UUID?
+    /// 本次尝试的暂停状态，创建底层任务前也可以安全暂停。
+    var control: TransferControl?
     /// 附加参数（query/body参数，可选）。
-    public let parameters: [String: Any]?
+    public let parameters: CryoParameters?
     /// 单任务自定义header（可选）。
     public let headers: HTTPHeaders?
 }
@@ -71,7 +77,8 @@ public struct CryoDownloadTask: Identifiable, Equatable {
 /// 下载管理器的事件委托协议。
 ///
 /// 通过实现本协议，可以订阅下载任务和整体的各种状态变更事件，便于UI或业务层响应。
-public protocol CryoDownloadManagerDelegate: AnyObject {
+@MainActor
+public protocol CryoDownloadManagerDelegate: AnyObject, Sendable {
     /// 单任务状态或进度更新
     ///
     /// - Parameter task: 最新的任务信息
@@ -140,6 +147,10 @@ public actor CryoDownloadManager {
     public let identifier: String
     /// 下载基础URL。支持传相对路径给下载任务。
     private let baseURL: URL?
+    /// 客户端管理器使用与简单下载相同的配置，独立入口保留原设置。
+    private let queue: QueueConfiguration?
+    /// 仅保留正在传输和暂停的客户端任务。
+    private var downloads: [UUID: CryoDownloadResult] = [:]
     private var tasks: [UUID: CryoDownloadTask] = [:]
     private var delegates: NSHashTable<AnyObject> = NSHashTable.weakObjects()
     private var maxConcurrentDownloads: Int
@@ -159,17 +170,17 @@ public actor CryoDownloadManager {
     
     // MARK: - 闭包回调属性
     /// 单任务状态或进度更新回调
-    private var onDownloadDidUpdate: ((CryoDownloadTask) -> Void)?
+    private var onDownloadDidUpdate: (@MainActor @Sendable (CryoDownloadTask) -> Void)?
     /// 活跃任务列表更新回调
-    private var onActiveTasksUpdate: (([CryoDownloadTask]) -> Void)?
+    private var onActiveTasksUpdate: (@MainActor @Sendable ([CryoDownloadTask]) -> Void)?
     /// 已完成任务列表更新回调
-    private var onCompletedTasksUpdate: (([CryoDownloadTask]) -> Void)?
+    private var onCompletedTasksUpdate: (@MainActor @Sendable ([CryoDownloadTask]) -> Void)?
     /// 总体进度与状态更新回调
-    private var onProgressUpdate: ((Double, CryoDownloadBatchState) -> Void)?
+    private var onProgressUpdate: (@MainActor @Sendable (Double, CryoDownloadBatchState) -> Void)?
     /// 已失败任务列表更新回调
-    private var onFailedTasksUpdate: (([CryoDownloadTask]) -> Void)?
+    private var onFailedTasksUpdate: (@MainActor @Sendable ([CryoDownloadTask]) -> Void)?
     /// 已取消任务列表更新回调
-    private var onCancelTasksUpdate: (([CryoDownloadTask]) -> Void)?
+    private var onCancelTasksUpdate: (@MainActor @Sendable ([CryoDownloadTask]) -> Void)?
     
     /// 创建下载管理器
     ///
@@ -196,6 +207,7 @@ public actor CryoDownloadManager {
         session: Session = .default,
         logging: CryoLogConfiguration = .init()
     ) {
+        queue = nil
         self.session = session
         self.logging = logging
         self.identifier = identifier
@@ -211,9 +223,25 @@ public actor CryoDownloadManager {
     ///
     /// - Parameter pathOrURL: 路径或完整URL
     /// - Returns: 绝对URL
+    /// 使用当前客户端配置创建独立队列。
+    init(identifier: String, queue: QueueConfiguration, limit: Int) {
+        self.queue = queue
+        self.identifier = identifier
+        session = queue.config.session
+        logging = queue.config.logging
+        baseURL = URL(string: queue.config.baseURL)
+        maxConcurrentDownloads = limit
+        globalHeaders = nil
+        interceptor = nil
+        tokenManager = queue.config.tokenManager
+    }
+
+    /// 客户端相对路径遵循与普通接口相同的地址拼接规则。
     private func makeAbsoluteURL(from pathOrURL: String) -> URL? {
         if let url = URL(string: pathOrURL), url.scheme != nil {
             return url
+        } else if let queue {
+            return URL(string: queue.config.baseURL + pathOrURL)
         } else if let baseURL, let url = URL(string: pathOrURL, relativeTo: baseURL) {
             return url.absoluteURL
         } else {
@@ -244,7 +272,7 @@ public actor CryoDownloadManager {
         pathOrURL: String,
         destination: URL? = nil,
         saveToAlbum: Bool = false,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: HTTPHeaders? = nil
     ) -> UUID {
         let id = UUID()
@@ -260,6 +288,7 @@ public actor CryoDownloadManager {
                 progress: 0,
                 state: .failed,
                 response: nil,
+                failure: .wrapping(URLError(.badURL), response: nil, responseData: nil),
                 parameters: parameters,
                 headers: headers
             )
@@ -268,7 +297,9 @@ public actor CryoDownloadManager {
             notifyProgressAndBatchState()
             return id
         }
-        let destURL = destination ?? Self.defaultDownloadFolder().appendingPathComponent(url.lastPathComponent)
+        let name = url.lastPathComponent
+        let safeName = ["", "/", ".", ".."].contains(name) ? id.uuidString : name
+        let destURL = destination ?? Self.defaultDownloadFolder().appendingPathComponent(safeName)
         let task = CryoDownloadTask(
             id: id,
             url: url,
@@ -277,6 +308,7 @@ public actor CryoDownloadManager {
             progress: 0,
             state: .idle,
             response: nil,
+            generation: queue?.scope?.id,
             parameters: parameters,
             headers: headers
         )
@@ -299,7 +331,7 @@ public actor CryoDownloadManager {
         pathsOrURLs: [String],
         destinationFolder: URL? = nil,
         saveToAlbum: Bool = false,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: HTTPHeaders? = nil
     ) -> [UUID] {
         var ids: [UUID] = []
@@ -329,7 +361,7 @@ public actor CryoDownloadManager {
         pathOrURL: String,
         destination: URL? = nil,
         saveToAlbum: Bool = false,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: HTTPHeaders? = nil
     ) async -> UUID {
         let id = addTask(
@@ -357,7 +389,7 @@ public actor CryoDownloadManager {
         pathsOrURLs: [String],
         destinationFolder: URL? = nil,
         saveToAlbum: Bool = false,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: HTTPHeaders? = nil
     ) async -> [UUID] {
         var ids: [UUID] = []
@@ -478,7 +510,7 @@ public actor CryoDownloadManager {
     public func pauseTask(id: UUID) {
         guard var task = tasks[id], task.state == .downloading || pendingQueue.contains(id) else { return }
         pendingQueue.removeAll { $0 == id }
-        task.response?.suspend()
+        task.control?.pause()
         running.remove(id)
         task.state = .paused
         tasks[id] = task
@@ -501,10 +533,12 @@ public actor CryoDownloadManager {
         pendingQueue.removeAll { $0 == id }
         attempts[id] = nil
         authenticationContexts[id] = nil
+        downloads.removeValue(forKey: id)?.cancel()
         task.response?.cancel()
         task.response = nil
+        task.control = nil
         if running.remove(id) != nil { Task { self.checkAndStartNext() } }
-        if shouldDeleteFile, FileManager.default.fileExists(atPath: task.destination.path) {
+        if shouldDeleteFile, task.state == .completed, FileManager.default.fileExists(atPath: task.destination.path) {
             try? FileManager.default.removeItem(at: task.destination)
         }
         task.state = .cancelled
@@ -530,6 +564,7 @@ public actor CryoDownloadManager {
         if task.state == .failed || task.state == .cancelled {
             task.progress = 0
             task.response = nil
+            task.failure = nil
             task.state = .idle
             tasks[id] = task
         }
@@ -552,12 +587,39 @@ public actor CryoDownloadManager {
         running.insert(id)
         currentTask.state = .downloading
         tasks[id] = currentTask
-        if let existing = currentTask.response, attempts[id] != nil {
-            existing.resume()
+        if currentTask.generation != queue?.scope?.id {
+            downloads.removeValue(forKey: id)?.cancel()
+            currentTask.response?.cancel()
+            let attempt = UUID()
+            attempts[id] = attempt
+            let error = CryoFailure.wrapping(CryoTransferError.accountChanged, response: nil, responseData: nil)
+            Task { await self.finishClientDownload(id, attempt, .failure(error)) }
+            return
+        }
+        if let control = currentTask.control, attempts[id] != nil {
+            control.resume()
             return
         }
         let attempt = UUID()
         attempts[id] = attempt
+        if let queue {
+            let endpoint = CryoEndpoint(path: currentTask.url.absoluteString, useBaseURL: false, method: .get)
+            let download = CryoDownloadResult(endpoint, config: queue.config, parameters: currentTask.parameters,
+                headers: Array(currentTask.headers ?? HTTPHeaders()), fileName: nil, destination: currentTask.destination,
+                validateJSON: false, expectedGeneration: currentTask.generation)
+            downloads[id] = download
+            currentTask.response = download.request
+            currentTask.control = download.control
+            tasks[id] = currentTask
+            download.progress { [weak self] value in
+                Task { await self?.onProgress(id: id, attempt: attempt, progress: value) }
+            }.file(success: { [weak self] url in
+                Task { await self?.finishClientDownload(id, attempt, .success(url)) }
+            }, failure: { [weak self] failure in
+                Task { await self?.finishClientDownload(id, attempt, .failure(failure)) }
+            })
+            return
+        }
         let destinationURL = currentTask.destination.deletingLastPathComponent()
             .appendingPathComponent(".cryo-" + attempt.uuidString)
         let started = ProcessInfo.processInfo.systemUptime
@@ -619,10 +681,36 @@ public actor CryoDownloadManager {
             }
         if !session.startRequestsImmediately { request.resume() }
         currentTask.response = request
+        currentTask.control = TransferControl(request)
         tasks[id] = currentTask
     }
     
     /// 检查等待队列，尝试启动下一个任务
+    /// 文件已由简单下载管线完成校验和移动。忽略已取消尝试的迟到回调。
+    private func finishClientDownload(_ id: UUID, _ attempt: UUID, _ outcome: CryoDownloadResult.Outcome) async {
+        guard attempts[id] == attempt, var task = tasks[id] else { return }
+        attempts[id] = nil
+        task.control = nil
+        downloads[id] = nil
+        running.remove(id)
+        pendingQueue.removeAll { $0 == id }
+        switch outcome {
+        case .success:
+            task.progress = 1
+            task.state = .completed
+        case .failure(let error):
+            task.failure = error
+            task.state = error.kind == .cancelled ? .cancelled : .failed
+        }
+        tasks[id] = task
+        notifyTaskListUpdate()
+        notifySingleTaskUpdate(task)
+        checkAndStartNext()
+        #if canImport(Photos)
+        if task.state == .completed && task.saveToAlbum { await Self.saveToAlbumIfNeeded(fileURL: task.destination) }
+        #endif
+    }
+
     private func checkAndStartNext() {
         while running.count < maxConcurrentDownloads, !pendingQueue.isEmpty {
             let nextId = pendingQueue.removeFirst()
@@ -650,6 +738,7 @@ public actor CryoDownloadManager {
         defer { try? files.removeItem(at: staging) }
         guard attempts[id] == attempt, var task = tasks[id] else { return }
         attempts[id] = nil
+        task.control = nil
         running.remove(id)
         pendingQueue.removeAll { $0 == id }
         let context = authenticationContexts.removeValue(forKey: id)
@@ -674,13 +763,19 @@ public actor CryoDownloadManager {
                 defer { try? handle.close() }
                 body = try? handle.read(upToCount: 65536)
             }
+            // 认证拦截器可能已经处理了这次错误。任务快照仍需保留相同的失败原因。
+            let recorded = cancelled ? nil : context?.recordedHTTPFailure(status: response.response?.statusCode)
+            let failure = recorded?.failure ?? CryoFailure.wrapping(
+                error, response: response.response, responseData: body,
+                authenticationRevision: context?.revision, preferredKind: cancelled ? .cancelled : nil
+            )
+            task.failure = failure
             if let request = task.response, !cancelled {
-                logging.write(request, started: started, data: body,
-                              failure: .wrapping(error, response: response.response, responseData: body))
+                logging.write(request, started: started, data: body, failure: failure)
             }
-            notifyGlobalFailure(error: error, response: response.response, responseData: body,
-                                request: response.request, context: context,
-                                preferredKind: cancelled ? .cancelled : nil)
+            if recorded?.consumed != true {
+                (interceptor as? CryoFailureHandling)?.handleFailure(failure, request: response.request)
+            }
         }
         tasks[id] = task
         notifyTaskListUpdate()
@@ -695,85 +790,55 @@ public actor CryoDownloadManager {
 
     /// 推送单任务更新事件
     private func notifySingleTaskUpdate(_ task: CryoDownloadTask) {
-        for delegate in delegates.allObjects {
-            Task { @MainActor in
-                (delegate as? CryoDownloadManagerDelegate)?.downloadDidUpdate(task: task)
+        for case let delegate as CryoDownloadManagerDelegate in delegates.allObjects {
+            DispatchQueue.main.async {
+                delegate.downloadDidUpdate(task: task)
             }
         }
         if let handler = onDownloadDidUpdate {
-            Task { await MainActor.run { handler(task) } }
+            DispatchQueue.main.async { handler(task) }
         }
     }
 
-    /// 将下载失败发送到当前拦截器的统一全局处理入口。
-    /// - Parameters:
-    ///   - error: 下载产生的原始错误。
-    ///   - response: HTTP 响应。
-    ///   - responseData: 下载响应数据。
-    ///   - request: 发生失败的 URL 请求。
-    ///   - context: 请求首次适配的认证版本与最终失效处理结果。
-    ///   - preferredKind: 上层已确定的错误类别。
-    private func notifyGlobalFailure(
-        error: Error,
-        response: HTTPURLResponse?,
-        responseData: Data?,
-        request: URLRequest?,
-        context: RequestAuthenticationContext?,
-        preferredKind: CryoFailure.Kind? = nil
-    ) {
-        guard let handler = interceptor as? CryoFailureHandling else { return }
-        let failure = CryoFailure.wrapping(
-            error,
-            response: response,
-            responseData: responseData,
-            authenticationRevision: context?.revision,
-            preferredKind: preferredKind
-        )
-        let recorded = preferredKind == nil ? context?.recordedHTTPFailure(status: failure.statusCode) : nil
-        if recorded?.consumed != true {
-            handler.handleFailure(recorded?.failure ?? failure, request: request)
-        }
-    }
-    
     // MARK: - 事件派发
+    /// 按管理器生成快照的顺序交给主队列，避免旧进度覆盖新状态。
     private func notifyTaskListUpdate() {
-//        _ = allTaskInfos()
         let active = activeTasks()
         let completed = completedTasks()
         let failedTasks = failedTasks()
         let cancelTasks = cancelledTasks()
 
-        for delegate in delegates.allObjects {
-            Task { @MainActor in
-                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateActiveTasks(active)
-                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateCompletedTasks(completed)
-                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateCancelTasks(cancelTasks)
-                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateFailureTasks(failedTasks)
+        for case let delegate as CryoDownloadManagerDelegate in delegates.allObjects {
+            DispatchQueue.main.async {
+                delegate.downloadManagerDidUpdateActiveTasks(active)
+                delegate.downloadManagerDidUpdateCompletedTasks(completed)
+                delegate.downloadManagerDidUpdateCancelTasks(cancelTasks)
+                delegate.downloadManagerDidUpdateFailureTasks(failedTasks)
             }
         }
         if let handler = onActiveTasksUpdate {
-            Task { await MainActor.run { handler(active) } }
+            DispatchQueue.main.async { handler(active) }
         }
         if let handler = onCompletedTasksUpdate {
-            Task { await MainActor.run { handler(completed) } }
+            DispatchQueue.main.async { handler(completed) }
         }
         if let handler = onFailedTasksUpdate {
-            Task { await MainActor.run { handler(failedTasks) } }
+            DispatchQueue.main.async { handler(failedTasks) }
         }
         if let handler = onCancelTasksUpdate {
-            Task { await MainActor.run { handler(cancelTasks) } }
+            DispatchQueue.main.async { handler(cancelTasks) }
         }
     }
     private func notifyProgressAndBatchState() {
         let progress = calcOverallProgress()
         let batch = calcBatchState()
-        for delegate in delegates.allObjects {
-            Task { @MainActor in
-                (delegate as? CryoDownloadManagerDelegate)?.downloadManagerDidUpdateProgress(overallProgress: progress, batchState: batch)
+        for case let delegate as CryoDownloadManagerDelegate in delegates.allObjects {
+            DispatchQueue.main.async {
+                delegate.downloadManagerDidUpdateProgress(overallProgress: progress, batchState: batch)
             }
         }
         if let handler = onProgressUpdate {
-            Task { await MainActor.run { handler(progress,batch) } }
+            DispatchQueue.main.async { handler(progress, batch) }
         }
         if isOverallCompleted(), !overallCompletedCalled {
             overallCompletedCalled = true
@@ -885,7 +950,7 @@ public actor CryoDownloadManager {
     /// - Parameter handler: 回调闭包，参数为最新的任务信息
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onDownloadDidUpdate(_ handler: @escaping (CryoDownloadTask) -> Void) -> Self {
+    public func onDownloadDidUpdate(_ handler: @escaping @MainActor @Sendable (CryoDownloadTask) -> Void) -> Self {
         self.onDownloadDidUpdate = handler
         return self
     }
@@ -894,7 +959,7 @@ public actor CryoDownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有未完成任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onActiveTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
+    public func onActiveTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoDownloadTask]) -> Void) -> Self {
         self.onActiveTasksUpdate = handler
         return self
     }
@@ -903,7 +968,7 @@ public actor CryoDownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有已完成任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onCompletedTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
+    public func onCompletedTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoDownloadTask]) -> Void) -> Self {
         self.onCompletedTasksUpdate = handler
         return self
     }
@@ -912,7 +977,7 @@ public actor CryoDownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有已取消任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onCancelTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
+    public func onCancelTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoDownloadTask]) -> Void) -> Self {
         self.onCancelTasksUpdate = handler
         return self
     }
@@ -921,7 +986,7 @@ public actor CryoDownloadManager {
     /// - Parameter handler: 回调闭包，参数为当前所有已失败任务
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onFailedTasksUpdate(_ handler: @escaping ([CryoDownloadTask]) -> Void) -> Self {
+    public func onFailedTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoDownloadTask]) -> Void) -> Self {
         self.onFailedTasksUpdate = handler
         return self
     }
@@ -930,7 +995,7 @@ public actor CryoDownloadManager {
     /// - Parameter handler: 回调闭包，参数为总体进度(0.0-1.0)和批量下载状态
     /// - Returns: Self，便于链式调用
     @discardableResult
-    public func onProgressUpdate(_ handler: @escaping (Double, CryoDownloadBatchState) -> Void) -> Self {
+    public func onProgressUpdate(_ handler: @escaping @MainActor @Sendable (Double, CryoDownloadBatchState) -> Void) -> Self {
         self.onProgressUpdate = handler
         return self
     }

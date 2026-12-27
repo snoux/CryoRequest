@@ -4,7 +4,8 @@ import SwiftyJSON
 
 // MARK: - 默认响应结构配置
 
-/// 默认响应结构配置，提供闭包默认实现。
+/// 可继承的默认响应规则。基类不保存解析状态，各次调用只处理当前响应。
+/// - Important: 多个响应可能同时解析。优先用 CryoResponseConfiguration 配置闭包，子类需同步自己的可变状态。
 open class CryoDefaultResponseConfiguration: CryoResponseConfigurable, @unchecked Sendable {
     public init() {}
 
@@ -61,7 +62,7 @@ open class CryoDefaultResponseConfiguration: CryoResponseConfigurable, @unchecke
 ///     }
 /// )
 /// ```
-public struct CryoResponseConfiguration: CryoResponseConfigurable, @unchecked Sendable {
+public struct CryoResponseConfiguration: CryoResponseConfigurable, Sendable {
     private(set) var isRaw = false
     static var passthrough: Self {
         var value = Self()
@@ -78,7 +79,7 @@ public struct CryoResponseConfiguration: CryoResponseConfigurable, @unchecked Se
     /// 自定义业务错误码提取闭包
     private let extractBusinessCodeHandler: @Sendable (JSON, Data) -> Int?
     
-    /// 初始化响应配置
+    /// 配置可并发执行的后台响应规则。请在最终成功或失败回调中更新界面。
     /// - Parameters:
     ///   - extractData: 仅在 HTTP 和业务成功后选择业务数据。json 是完整 JSON，originalData 是同一响应的原始字节。
     ///     输入 `{"code":200,"data":{"list":[]}}` 时，`Result { try json["data"].rawData() }` 成功输出
@@ -88,61 +89,23 @@ public struct CryoResponseConfiguration: CryoResponseConfigurable, @unchecked Se
     ///   - extractFailureReason: 可选的业务错误信息提取闭包，也用于非 2xx 的 JSON 错误正文。
     ///   - extractBusinessCode: 可选的业务错误码提取闭包，默认读取 `code` 字段。
     public init(
-        extractData: ((JSON, Data) -> Result<Data, Error>)? = nil,
-        isSuccess: ((JSON) -> Bool)? = nil,
-        extractFailureReason: ((JSON, Data) -> String?)? = nil,
-        extractBusinessCode: ((JSON, Data) -> Int?)? = nil
+        extractData: (@Sendable (JSON, Data) -> Result<Data, Error>)? = nil,
+        isSuccess: (@Sendable (JSON) -> Bool)? = nil,
+        extractFailureReason: (@Sendable (JSON, Data) -> String?)? = nil,
+        extractBusinessCode: (@Sendable (JSON, Data) -> Int?)? = nil
     ) {
-        // 如果提供了自定义闭包，使用自定义闭包；否则使用默认逻辑
-        if let extractData = extractData {
-            self.extractDataHandler = { @Sendable json, originalData in
-                extractData(json, originalData)
+        extractDataHandler = extractData ?? { _, original in .success(original) }
+        isSuccessHandler = isSuccess ?? { _ in true }
+        extractFailureReasonHandler = extractFailureReason ?? { json, _ in
+            for key in ["message", "msg", "error", "reason", "detail"] {
+                if let text = json[key].string, !text.isEmpty { return text }
             }
-        } else {
-            self.extractDataHandler = { @Sendable _, originalData in
-                .success(originalData)
-            }
+            return nil
         }
-        
-        if let isSuccess = isSuccess {
-            self.isSuccessHandler = { @Sendable json in
-                isSuccess(json)
-            }
-        } else {
-            self.isSuccessHandler = { @Sendable _ in
-                true
-            }
-        }
-
-        if let extractFailureReason = extractFailureReason {
-            self.extractFailureReasonHandler = { @Sendable json, originalData in
-                extractFailureReason(json, originalData)
-            }
-        } else {
-            self.extractFailureReasonHandler = { @Sendable json, _ in
-                let commonKeys = ["message", "msg", "error", "reason", "detail"]
-                for key in commonKeys {
-                    let value = json[key]
-                    if let text = value.string, !text.isEmpty {
-                        return text
-                    }
-                }
-                return nil
-            }
-        }
-
-        if let extractBusinessCode = extractBusinessCode {
-            self.extractBusinessCodeHandler = { @Sendable json, originalData in
-                extractBusinessCode(json, originalData)
-            }
-        } else {
-            self.extractBusinessCodeHandler = { @Sendable json, _ in
-                json["code"].int
-            }
-        }
+        extractBusinessCodeHandler = extractBusinessCode ?? { json, _ in json["code"].int }
     }
 
-    /// 判断响应是否成功
+    /// 根据配置判断完整响应是否表示业务成功。
     public func isSuccess(json: JSON) -> Bool {
         isSuccessHandler(json)
     }
@@ -167,7 +130,8 @@ public struct CryoResponseConfiguration: CryoResponseConfigurable, @unchecked Se
 
 /// 默认 Token 管理器，线程安全，支持手动和自动刷新。
 ///
-/// 通过 actor 保证并发安全，可自定义 token 刷新策略。
+/// TokenStorageActor 串行管理凭证，账号版本由独立的锁保护。
+/// - Important: 需要自定义刷新时可直接使用 CryoSession 的刷新闭包。子类新增的存储也需要并发保护。
 open class CryoDefaultTokenManager: CryoTokenManaging, @unchecked Sendable {
     var flightScope: FlightScope { storage.flightScope }
     private let storage: TokenStorageActor
@@ -207,6 +171,8 @@ open class CryoDefaultTokenManager: CryoTokenManaging, @unchecked Sendable {
 /// 默认实现，支持 token 注入、业务异常处理、结构化错误输出，支持响应结构配置定制。
 ///
 /// 可用于自定义拦截链路、业务状态码识别、自动注入 token、错误封装等。
+/// - Important: 基类的配置、会话和失败回调均为不可变的 Sendable 引用或值。
+///   同一拦截器可能处理多个请求，子类应使用局部变量保存单次请求信息。
 open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfigProvider, CryoFailureHandling, CryoAuthenticationSessionProviding, @unchecked Sendable {
 
     /// 响应结构配置
@@ -249,10 +215,10 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     ///   - authenticationSession: 可选认证会话状态管理器。
     ///   - handleFailure: 可选的当前拦截器全局失败处理闭包，执行时机早于当前请求的局部失败回调。
     public nonisolated convenience init(
-        extractData: ((JSON, Data) -> Result<Data, Error>)? = nil,
-        isSuccess: ((JSON) -> Bool)? = nil,
-        extractFailureReason: ((JSON, Data) -> String?)? = nil,
-        extractBusinessCode: ((JSON, Data) -> Int?)? = nil,
+        extractData: (@Sendable (JSON, Data) -> Result<Data, Error>)? = nil,
+        isSuccess: (@Sendable (JSON) -> Bool)? = nil,
+        extractFailureReason: (@Sendable (JSON, Data) -> String?)? = nil,
+        extractBusinessCode: (@Sendable (JSON, Data) -> Int?)? = nil,
         authenticationSession: CryoAuthenticationSessionManaging? = nil,
         handleFailure: (@Sendable (CryoFailure, URLRequest?) -> Void)? = nil
     ) {
@@ -661,12 +627,12 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
 /// InterceptorAdapter
 ///
 /// Alamofire RequestInterceptor 适配器，自动注入 token 并处理 401 自动刷新。
-class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
+actor InterceptorAdapter: RequestInterceptor {
     private let interceptor: CryoRequestIntercepting?
     private let tokenManager: CryoTokenManaging
     private let authenticationSession: CryoAuthenticationSessionManaging?
     private let authenticationContext: RequestAuthenticationContext?
-    var additionalAdapter: CryoRequestAdapter?
+    private let additionalAdapter: CryoRequestAdapter?
     private let expectedOrigin: HTTPOrigin?
     private let isRefreshRequest = TokenRefreshCoordinator.isRefreshing
 
@@ -682,8 +648,16 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
         tokenManager: CryoTokenManaging? = nil,
         authenticationSession: CryoAuthenticationSessionManaging? = nil,
         authenticationContext: RequestAuthenticationContext? = nil,
-        expectedOrigin: HTTPOrigin? = nil
+        expectedOrigin: HTTPOrigin? = nil,
+        additionalAdapter: CryoRequestAdapter? = nil,
+        accountScope: FlightScope? = nil,
+        generation: UUID? = nil,
+        multipartType: String? = nil
     ) {
+        self.additionalAdapter = additionalAdapter
+        self.accountScope = accountScope
+        self.generation = generation
+        self.multipartType = multipartType
         self.expectedOrigin = expectedOrigin
         self.interceptor = interceptor
         self.tokenManager = tokenManager ?? CryoDefaultTokenManager()
@@ -691,36 +665,69 @@ class InterceptorAdapter: RequestInterceptor, @unchecked Sendable {
         self.authenticationContext = authenticationContext ?? (authenticationSession == nil ? nil : RequestAuthenticationContext())
     }
 
-    /// 请求适配，自动注入 token
-    /// - Returns: 适配后的 URLRequest
-    func adapt(_ urlRequest: URLRequest, for session: Session, completion: @escaping (Result<URLRequest, Error>) -> Void) {
+    /// 绑定请求创建时的账号，禁止旧任务借用新凭证。
+    private let accountScope: FlightScope?
+    private let generation: UUID?
+    /// 仅普通请求提前执行适配。Alamofire 首次适配直接消费它，重试从原始请求重新生成。
+    private var firstAttempt: URLRequest?
+
+    /// 预处理不得破坏已编码表单的边界。
+    private let multipartType: String?
+
+    /// 完成首次预处理并保存实际待发送的内容。只在交给 Alamofire 前调用。
+    func prepare(_ original: URLRequest) async throws -> URLRequest {
+        let request = try await adapted(original)
+        firstAttempt = request
+        return request
+    }
+
+    /// 在首次准备和刷新后的每次重试重新获取凭证与签名。
+    private func adapted(_ original: URLRequest) async throws -> URLRequest {
+        try checkAccount()
+        if let authenticationSession, let authenticationContext {
+            let snapshot = await authenticationSession.snapshot()
+            authenticationContext.captureIfNeeded(snapshot.revision)
+            guard snapshot.revision == authenticationContext.revision else { throw URLError(.cancelled) }
+        }
+        var request = await interceptor?.interceptRequest(original, tokenManager: tokenManager) ?? original
+        try checkAccount()
+        if let additionalAdapter { request = try await additionalAdapter.adapt(request) }
+        if let authenticationSession, let revision = authenticationContext?.revision {
+            let current = await authenticationSession.snapshot()
+            guard current.revision == revision, current.state != .loggingOut else { throw URLError(.cancelled) }
+        }
+        try checkAccount()
+        if let expectedOrigin, HTTPOrigin(request.url) != expectedOrigin { throw URLError(.badURL) }
+        if let multipartType, request.value(forHTTPHeaderField: "Content-Type") != multipartType {
+            throw CryoTransferError.invalidConfiguration
+        }
+        return request
+    }
+
+    /// 取消准备或切换账号时禁止发送。
+    private func checkAccount() throws {
+        try Task.checkCancellation()
+        guard accountScope?.id == generation else { throw URLError(.cancelled) }
+    }
+
+    /// 同一次尝试只适配一次，不复用上次重试的请求头。
+    private func nextAttempt(_ original: URLRequest) async throws -> URLRequest {
+        guard let first = firstAttempt else { return try await adapted(original) }
+        firstAttempt = nil
+        try checkAccount()
+        return first
+    }
+
+    nonisolated func adapt(_ urlRequest: URLRequest, for session: Session,
+                           completion: @escaping @Sendable (Result<URLRequest, Error>) -> Void) {
         Task {
-            if let authenticationSession, let authenticationContext {
-                let snapshot = await authenticationSession.snapshot()
-                authenticationContext.captureIfNeeded(snapshot.revision)
-            }
-            var adapted = await interceptor?.interceptRequest(urlRequest, tokenManager: tokenManager) ?? urlRequest
-            if let additionalAdapter {
-                do { adapted = try await additionalAdapter.adapt(adapted) }
-                catch { completion(.failure(error)); return }
-            }
-            if let authenticationSession, let revision = authenticationContext?.revision {
-                let current = await authenticationSession.snapshot()
-                guard current.revision == revision, current.state != .loggingOut else {
-                    completion(.failure(URLError(.cancelled)))
-                    return
-                }
-            }
-            if let expectedOrigin, HTTPOrigin(adapted.url) != expectedOrigin {
-                completion(.failure(URLError(.badURL)))
-                return
-            }
-            completion(.success(adapted))
+            do { completion(.success(try await nextAttempt(urlRequest))) }
+            catch { completion(.failure(error)) }
         }
     }
 
-    /// 每个请求仅重试一次，且只重试 HTTP 401。
-    func retry(_ request: Request, for session: Session, dueTo error: Error, completion: @escaping (RetryResult) -> Void) {
+    nonisolated func retry(_ request: Request, for session: Session, dueTo error: Error,
+                           completion: @escaping @Sendable (RetryResult) -> Void) {
         guard !isRefreshRequest, !request.isCancelled,
               let status = (error as? AFError)?.responseCode, !(200..<300).contains(status),
               status == 401 || interceptor is SessionInterceptor else {

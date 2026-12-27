@@ -1,3 +1,4 @@
+import os
 import Foundation
 
 /// 一个由空行结束的 SSE 消息。data 保留原始文本，多行以 LF 连接。
@@ -121,25 +122,28 @@ struct SSEParser {
 
 
 /// 只从所属连接的串行响应队列调用。各连接独立持有解析器，取消时无需跨线程清空。
-final class SSEDecoder: @unchecked Sendable {
+final class SSEDecoder: Sendable {
     /// 当前连接独占的增量解析状态。
-    private var parser: SSEParser
+    private let parser: OSAllocatedUnfairLock<SSEParser>
 
     /// 非 2xx 握手正文与事件缓冲隔离，最多保存 64 KiB。
-    private(set) var errorBody = Data()
+    private let body = OSAllocatedUnfairLock(initialState: Data())
+    var errorBody: Data { body.withLock { $0 } }
 
     /// 达到上限后结束读取，避免无限错误流占用连接。
     func collectError(_ bytes: Data) -> Bool {
-        errorBody.append(bytes.prefix(65536 - errorBody.count))
-        return errorBody.count == 65536
+        body.withLock {
+            $0.append(bytes.prefix(65536 - $0.count))
+            return $0.count == 65536
+        }
     }
 
     /// 保存连接初始状态。
     /// - Parameter parser: 含续传游标和缓冲限制的解析器。
-    init(_ parser: SSEParser) { self.parser = parser }
+    init(_ parser: SSEParser) { self.parser = OSAllocatedUnfairLock(initialState: parser) }
 
     /// 解码单批网络数据。
     /// - Parameter bytes: 按到达顺序提供的数据块。
     /// - Returns: 可发送给主线程的有序结果。
-    func decode(_ bytes: Data) -> [SSEParser.Output] { parser.consume(bytes) }
+    func decode(_ bytes: Data) -> [SSEParser.Output] { parser.withLock { $0.consume(bytes) } }
 }

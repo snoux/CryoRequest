@@ -66,7 +66,7 @@ public struct CryoLogConfiguration: Sendable {
 
     func write(_ request: Request, started: TimeInterval, data: Data? = nil,
                failure: CryoFailure? = nil, model: String? = nil, path: String? = nil,
-               expired: Bool = false, refreshed: Bool = false) {
+               expired: Bool = false, refreshed: Bool = false, transfer: RequestTransfer? = nil) {
         #if DEBUG
         guard level != .off, !request.isCancelled, failure?.kind != .cancelled,
               request.error?.isExplicitlyCancelledError != true else { return }
@@ -75,6 +75,15 @@ public struct CryoLogConfiguration: Sendable {
         let badHTTP = status.map { !(200..<300).contains($0) } ?? false
         let failed = badHTTP || failure != nil || request.error != nil
         guard level != .error || failed else { return }
+        if transfer?.claimLog() == false {
+            if level != .metadata, let failure, failure.kind == .decoding {
+                let detail = (failure.underlyingError as? DecodingError).map {
+                    decodeDetail($0, path: path, data: failure.responseData)
+                } ?? "解析路径 " + clean(path ?? "$")
+                output("[CryoRequest \(request.id)] 解析失败 · 目标模型 \(clean(model ?? "-")) · \(detail)")
+            }
+            return
+        }
         let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
         let method = input?.httpMethod ?? "-"
         let code = status.map(String.init) ?? "-"
@@ -132,7 +141,7 @@ public struct CryoLogConfiguration: Sendable {
         if showParameters, bodyLimit > 0 {
             if let url = input?.url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                !items.isEmpty { lines.append("📤 查询参数\n" + fields(items)) }
-            if let body = input?.httpBody {
+            if !(request is UploadRequest), let body = input?.httpBody {
                 let type = input?.value(forHTTPHeaderField: "Content-Type") ?? ""
                 if type.hasPrefix("application/x-www-form-urlencoded"), body.count <= 262144,
                    let value = String(data: body, encoding: .utf8), let items = URLComponents(string: "?" + value)?.queryItems {
@@ -223,7 +232,7 @@ public struct CryoLogConfiguration: Sendable {
         let key = field.lowercased().filter { $0.isLetter || $0.isNumber }
         let hidden = ["authorization", "cookie", "token", "password", "passwd", "secret",
                       "apikey", "verificationcode", "captcha", "otp", "smscode", "lasteventid",
-                      "xauth", "passcode", "mobile", "phone", "email", "idcard", "signature",
+                      "xauth", "passcode", "mobile", "phone", "email", "idcard", "signature", "sign", "nonce",
                       "accesskey", "idempotencykey", "sessionid", "credential", "referer"]
         return key == "auth" || key == "key" || key == "pin" || hidden.contains(where: key.contains) ||
             sensitiveKeys.contains { $0.caseInsensitiveCompare(field) == .orderedSame }

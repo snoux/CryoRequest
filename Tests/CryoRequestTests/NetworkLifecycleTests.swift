@@ -1,6 +1,7 @@
 import Foundation
 import Alamofire
 import XCTest
+import SwiftyJSON
 @testable import CryoRequest
 
 private actor TestTokens: CryoTokenManaging {
@@ -54,6 +55,9 @@ final class LifecycleStub: URLProtocol {
         case "/lines":
             headers["Content-Type"] = "application/x-ndjson"
             body = "{\"value\":1}\r\n{\"value\":2}"
+        case "/broken-lines":
+            headers["Content-Type"] = "application/x-ndjson"
+            body = "{\"value\":1}\nbroken\n{\"value\":3}"
         case "/limited":
             XCTAssertEqual(request.value(forHTTPHeaderField: "Last-Event-ID"), "abc")
             headers["Retry-After"] = "7"
@@ -99,7 +103,8 @@ final class NetworkLifecycleTests: XCTestCase {
             XCTFail("401 should fail")
         } catch let failure as CryoFailure {
             XCTAssertEqual(failure.kind, .authenticationExpired)
-            XCTAssertEqual(denied.request.retryCount, 1)
+            let actualRequest = try await denied.underlyingRequest()
+            XCTAssertEqual(actualRequest.retryCount, 1)
         }
     }
 
@@ -115,7 +120,7 @@ final class NetworkLifecycleTests: XCTestCase {
         XCTAssertEqual(calls, 0)
     }
 
-    func testAsyncCancellationDoesNotCancelAnotherSubscriber() async {
+    func testAsyncCancellationDoesNotCancelAnotherSubscriber() async throws {
         let net = network()
         let shared = net.request(.init(path: "/wait", method: .get))
         shared.rawData { _ in XCTFail() }
@@ -123,15 +128,17 @@ final class NetworkLifecycleTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 30_000_000)
         reader.cancel()
         if case .failure(let error) = await reader.result { XCTAssertTrue(error is CancellationError) }
-        XCTAssertFalse(shared.request.isCancelled)
-        shared.request.cancel()
+        let live = try await shared.underlyingRequest()
+        XCTAssertFalse(live.isCancelled)
+        shared.cancel()
 
         let sole = net.request(.init(path: "/wait", method: .get))
-        let only = Task { try await sole.fullJSON() }
+        let underlying = try await sole.underlyingRequest()
+        let only = Task { _ = try await sole.fullJSON() }
         try? await Task.sleep(nanoseconds: 30_000_000)
         only.cancel()
         _ = await only.result
-        XCTAssertTrue(sole.request.isCancelled)
+        XCTAssertTrue(underlying.isCancelled)
     }
 
     func testFragmentsForSingleSSEAndJSON() async throws {
@@ -148,6 +155,134 @@ final class NetworkLifecycleTests: XCTestCase {
             }
             XCTAssertEqual(values, expected)
         }
+    }
+
+    /// 一个订阅在第二行失败时，另一个订阅仍能读到全部分片。
+    func testStreamDecodeFailureIsLocalAndTerminal() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LifecycleStub.self]
+        let session = Session(configuration: config, startRequestsImmediately: false)
+        let request = session.streamRequest(base + "/broken-lines")
+        let result = CryoStreamResult(request: request, session: session)
+        let models = result.lineDelimitedDecodableStream(Payload.self)
+        let raw = result.dataStream()
+        request.resume()
+
+        var values = [Int]()
+        do {
+            for try await model in models { values.append(model.value) }
+            XCTFail("损坏的记录应结束模型订阅")
+        } catch is DecodingError {}
+        XCTAssertEqual(values, [1])
+        var bytes = Data()
+        for try await chunk in raw { bytes.append(chunk) }
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), "{\"value\":1}\nbroken\n{\"value\":3}")
+    }
+
+    @MainActor func testJSONOwnershipAndMainActorCallbacks() async throws {
+        let parameters: [String: any Sendable] = ["page": 1, "name": "示例"]
+        let result = network().request(.init(path: "/document", method: .get), parameters: parameters)
+        var raw = try await result.rawJSON()
+        raw["value"] = 0
+        let full = try await result.fullJSON()
+        let selected = try await result.json(keyPath: "value")
+        XCTAssertEqual(raw["value"].int, 0)
+        XCTAssertEqual(full["value"].int, 42)
+        XCTAssertEqual(selected.int, 42)
+
+        let done = expectation(description: "每个订阅独立交付")
+        done.expectedFulfillmentCount = 3
+        var values: [Int] = []
+        let receive: @MainActor @Sendable (JSON) -> Void = { json in
+            MainActor.assertIsolated()
+            values.append(json["value"].intValue)
+            done.fulfill()
+        }
+        result.rawJSON(success: receive).fullJSON(success: receive).json(success: receive)
+        await fulfillment(of: [done], timeout: 2)
+        XCTAssertEqual(values, [42, 42, 42])
+    }
+
+    @MainActor func testStreamControllerDeliversJSONOnMainActor() async {
+        let result = network().streamRequest(.init(path: "/lines", method: .get))
+        let controller = CryoStreamController(streamResult: result)
+        let done = expectation(description: "逐行 JSON")
+        var values: [Int] = []
+        controller.startJSONStream { json in
+            MainActor.assertIsolated()
+            values.append(json["value"].intValue)
+            if values.count == 2 { done.fulfill(); return false }
+            return true
+        }
+        await fulfillment(of: [done], timeout: 2)
+        controller.stop()
+        XCTAssertFalse(controller.isActive)
+        XCTAssertEqual(values, [1, 2])
+    }
+
+    func testCancelledWaiterIgnoresLateAndRepeatedDelivery() async throws {
+        let waiter = ResponseWaiter<Int>()
+        let ready = expectation(description: "已登记等待者")
+        let task = Task { try await waiter.wait { _ in ready.fulfill() } }
+        await fulfillment(of: [ready], timeout: 2)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("应当取消") } catch is CancellationError {}
+        waiter.yield(1)
+        waiter.finish(throwing: URLError(.timedOut))
+
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ResponseWaiter<Int>().wait { _ in XCTFail("已取消时不得注册") }
+        }
+        do { _ = try await cancelled.value; XCTFail("应当取消") } catch is CancellationError {}
+    }
+
+    @MainActor func testManagerSnapshotDeliveryAndPoolRemoval() async throws {
+        let pool = CryoUploadManagerPool()
+        let key = UUID().uuidString
+        let url = try XCTUnwrap(URL(string: base + "/upload"))
+        let manager = await pool.manager(for: key, uploadURL: url, modelType: Payload.self,
+                                         interceptor: CryoDefaultInterceptor())
+        let done = expectation(description: "任务快照")
+        var received: UUID?
+        await manager.onTasksUpdate { tasks in
+            MainActor.assertIsolated()
+            if let first = tasks.first { received = first.id; done.fulfill() }
+        }
+        let id = await manager.addTask(files: [.init(data: Data([1]), fileName: "a")])
+        await fulfillment(of: [done], timeout: 2)
+        XCTAssertEqual(received, id)
+
+        struct Other: CryoJSONParseable, Sendable { init?(json: JSON) {} }
+        await pool.removeManager(for: key, modelType: Other.self)
+        let original = await pool.getManager(for: key, modelType: Payload.self)
+        XCTAssertTrue(original === manager)
+        await pool.removeManager(for: key, modelType: Payload.self)
+        let replacement = await pool.manager(for: key, uploadURL: url, modelType: Payload.self,
+                                              interceptor: CryoDefaultInterceptor())
+        XCTAssertFalse(replacement === manager)
+        let oldTasks = await manager.allTasks()
+        XCTAssertTrue(oldTasks.isEmpty)
+    }
+
+    @MainActor func testDownloadDelegateReceivesTypedSnapshot() async {
+        final class Observer: CryoDownloadManagerDelegate {
+            let done = XCTestExpectation(description: "主执行器下载委托")
+            var first: CryoDownloadTask?
+            func downloadManagerDidUpdateActiveTasks(_ tasks: [CryoDownloadTask]) {
+                MainActor.assertIsolated()
+                first = tasks.first
+                done.fulfill()
+            }
+        }
+        let observer = Observer()
+        let manager = CryoDownloadManager()
+        await manager.addDelegate(observer)
+        let id = await manager.addTask(pathOrURL: base + "/document", parameters: ["page": 2])
+        await fulfillment(of: [observer.done], timeout: 2)
+        XCTAssertEqual(observer.first?.id, id)
+        XCTAssertEqual(observer.first?.parameters?["page"] as? Int, 2)
+        await manager.removeDelegate(observer)
     }
 
     func testLimitsAndRedaction() {
@@ -210,6 +345,9 @@ final class NetworkLifecycleTests: XCTestCase {
         await manager.pauseTask(id: first)
         await manager.cancelTask(id: first)
         XCTAssertTrue(original?.isCancelled == true)
+        let cancelled = await manager.getTaskInfo(id: first)
+        XCTAssertEqual(cancelled?.state, .cancelled)
+        XCTAssertNil(cancelled?.control)
         await manager.resumeTask(id: first)
         try await Task.sleep(nanoseconds: 60_000_000)
         let restarted = await manager.getTaskInfo(id: first)
@@ -230,6 +368,16 @@ final class NetworkLifecycleTests: XCTestCase {
         try await Task.sleep(nanoseconds: 60_000_000)
         let task = await manager.getTask(id: b)
         XCTAssertEqual(task?.state, .uploading)
+        await manager.cancelTask(id: b)
+        let cancelled = await manager.getTask(id: b)
+        XCTAssertEqual(cancelled?.state, .cancelled)
+        XCTAssertNil(cancelled?.control)
+        XCTAssertNil(cancelled?.cryoResult)
+        await manager.resumeTask(id: b)
+        let restarted = await manager.getTask(id: b)
+        XCTAssertEqual(restarted?.state, .uploading)
+        XCTAssertNotNil(restarted?.response)
+        XCTAssertFalse(restarted?.response === task?.response)
         await manager.deleteAllTasks()
     }
 
@@ -277,6 +425,15 @@ final class NetworkLifecycleTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Payload.self, from: Data(contentsOf: file)).value, 42)
     }
 
+    func testMissingDownloadBaseURLReportsFailureBeforeSending() async throws {
+        let manager = CryoDownloadManager()
+        let id = await manager.startDownload(pathOrURL: "/relative")
+        let task = await manager.getTaskInfo(id: id)
+        XCTAssertEqual(task?.state, .failed)
+        XCTAssertNotNil(task?.failure)
+        XCTAssertNil(task?.response)
+    }
+
     func testHTTPFailureNeverReplacesDownload() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -291,8 +448,10 @@ final class NetworkLifecycleTests: XCTestCase {
         let manager = CryoDownloadManager(interceptor: interceptor, session: network().getConfiguration().session)
         let id = await manager.startDownload(pathOrURL: base + "/denied", destination: file)
         await fulfillment(of: [failed], timeout: 3)
-        let state = await manager.getTaskInfo(id: id)?.state
-        XCTAssertEqual(state, .failed)
+        let snapshot = await manager.getTaskInfo(id: id)
+        XCTAssertEqual(snapshot?.state, .failed)
+        XCTAssertEqual(snapshot?.failure?.statusCode, 403)
+        XCTAssertNil(snapshot?.control)
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 

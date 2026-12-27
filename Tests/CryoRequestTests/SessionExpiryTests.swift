@@ -25,7 +25,7 @@ final class SessionExpiryTests: XCTestCase {
         }
     }
 
-    private func failure(_ net: CryoRequest, _ path: String) async throws -> CryoFailure {
+    private static func failure(_ net: CryoRequest, _ path: String) async throws -> CryoFailure {
         do {
             _ = try await net.request(.init(path: path, method: .get)).fullJSON()
             XCTFail("应抛出 CryoFailure")
@@ -66,7 +66,8 @@ final class SessionExpiryTests: XCTestCase {
         XCTAssertEqual(event.message, "会话已结束")
         XCTAssertEqual(event.responseData, body)
         XCTAssertNotNil(event.underlyingError)
-        XCTAssertEqual(result.request.retryCount, 0)
+        let actualRequest = try await result.underlyingRequest()
+        XCTAssertEqual(actualRequest.retryCount, 0)
     }
 
     @MainActor func testDefaultStatusesAndOrdinaryGlobalFailures() async throws {
@@ -76,7 +77,7 @@ final class SessionExpiryTests: XCTestCase {
         forwarded.expectedFulfillmentCount = 3
         let net = client(session, expired: { _ in XCTFail() }, global: { _, _ in forwarded.fulfill() })
         for path in ["/blocked", "/conflict", "/business"] {
-            let error = try await failure(net, path)
+            let error = try await Self.failure(net, path)
             XCTAssertEqual(error.businessCode, 77)
             XCTAssertEqual(error.message, "会话已结束")
             XCTAssertTrue(session.isLoggedIn)
@@ -94,7 +95,7 @@ final class SessionExpiryTests: XCTestCase {
                 XCTAssertEqual($0.message, "会话已结束")
                 event.fulfill()
             }, global: { _, _ in XCTFail() })
-            _ = try await failure(net, path)
+            _ = try await Self.failure(net, path)
             await fulfillment(of: [event], timeout: 2)
             XCTAssertFalse(session.isLoggedIn)
         }
@@ -104,14 +105,14 @@ final class SessionExpiryTests: XCTestCase {
         let session = CryoSession()
         try session.login(token: "old")
         let disabled = client(session, statuses: [], expired: { _ in XCTFail() })
-        _ = try await failure(disabled, "/expired")
+        _ = try await Self.failure(disabled, "/expired")
         XCTAssertTrue(session.isLoggedIn)
         let forwarded = expectation(description: "未配置专属回调时转发")
         let net = client(session, global: { failure, _ in
             XCTAssertEqual(failure.message, "会话已结束")
             forwarded.fulfill()
         })
-        _ = try await failure(net, "/expired")
+        _ = try await Self.failure(net, "/expired")
         await fulfillment(of: [forwarded], timeout: 2)
         XCTAssertFalse(session.isLoggedIn)
     }
@@ -119,13 +120,13 @@ final class SessionExpiryTests: XCTestCase {
     @MainActor func testMalformedBodyAndBlankMessageKeepHTTPFallback() async throws {
         let session = CryoSession()
         let net = client(session, statuses: [409, 403], expired: { _ in XCTFail("游客") })
-        let invalid = try await failure(net, "/malformed")
+        let invalid = try await Self.failure(net, "/malformed")
         XCTAssertEqual(invalid.kind, .http)
         XCTAssertEqual(invalid.statusCode, 409)
         XCTAssertNil(invalid.businessCode)
         XCTAssertFalse(invalid.message.contains("private"))
         XCTAssertEqual(invalid.responseData, Data("<html>private debug output</html>".utf8))
-        let blank = try await failure(net, "/blank")
+        let blank = try await Self.failure(net, "/blank")
         XCTAssertEqual(blank.message, "访问被拒绝")
         XCTAssertEqual(blank.businessCode, 78)
     }
@@ -141,7 +142,7 @@ final class SessionExpiryTests: XCTestCase {
         try temporary.login(token: "old")
         for session in [locked, temporary] {
             let net = client(session, codes: [77], expired: { _ in XCTFail() })
-            _ = try await failure(net, "/expired")
+            _ = try await Self.failure(net, "/expired")
             XCTAssertTrue(session.isLoggedIn)
         }
         XCTAssertNotNil(locked.storageError)
@@ -168,8 +169,8 @@ final class SessionExpiryTests: XCTestCase {
         XCTAssertFalse(interceptor.expire(current, authorization: "Bearer stale"))
         XCTAssertTrue(session.isLoggedIn)
         XCTAssertEqual(notifications, 0)
-        async let a = failure(net, "/expired")
-        async let b = failure(net, "/expired")
+        async let a = Self.failure(net, "/expired")
+        async let b = Self.failure(net, "/expired")
         _ = try await [a, b]
         XCTAssertEqual(notifications, 1)
         XCTAssertFalse(session.isLoggedIn)
@@ -244,7 +245,8 @@ final class SessionExpiryTests: XCTestCase {
         }, global: { _, _ in XCTFail() })
         let result = net.request(.init(path: "/expired", method: .get))
         _ = try? await result.fullJSON()
-        XCTAssertEqual(result.request.retryCount, 1)
+        let actualRequest = try await result.underlyingRequest()
+        XCTAssertEqual(actualRequest.retryCount, 1)
         XCTAssertEqual(count, 1)
         XCTAssertFalse(session.isLoggedIn)
     }
@@ -257,7 +259,7 @@ final class SessionExpiryTests: XCTestCase {
         let extracted = expectation(description: "仅提取一次")
         extracted.assertForOverFulfill = true
         let forwarded = expectation(description: "原有全局回调")
-        forwarded.expectedFulfillmentCount = 2
+        forwarded.expectedFulfillmentCount = 1
         let net = CryoRequest {
             $0.baseURL = "https://example.invalid"
             $0.session = Session(configuration: config)

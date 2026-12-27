@@ -7,7 +7,7 @@ import SwiftyJSON
 ///
 /// - fileURL: 本地文件路径
 /// - fileData: 内存二进制数据
-public enum CryoUploadFileSource {
+public enum CryoUploadFileSource: Sendable {
     /// 本地文件路径
     case fileURL(URL)
     /// 内存二进制数据
@@ -27,10 +27,14 @@ public enum CryoUploadFileSource {
 /// let fileItem1 = CryoUploadFile(fileURL: someURL, name: "image")
 /// let fileItem2 = CryoUploadFile(data: imageData, name: "image", fileName: "photo.png", mimeType: "image/png")
 /// ```
-public struct CryoUploadFile {
+public struct CryoUploadFile: Sendable {
+    /// 从本地文件或内存提供内容。
     public let file: CryoUploadFileSource
+    /// 表单字段名，默认 file。
     public let name: String
+    /// 服务端收到的文件名，本地 URL 默认取末段。
     public let fileName: String?
+    /// 未设置时按扩展名推断，本地类型未知或传入 Data 时使用通用二进制类型。
     public let mimeType: String?
     
     /// 以本地文件初始化
@@ -71,7 +75,7 @@ public struct CryoUploadFile {
 /// - completed: 任务已完成
 /// - failed: 任务失败
 /// - cancelled: 任务已取消
-public enum CryoUploadState: String {
+public enum CryoUploadState: String, Sendable {
     /// 任务处于等待状态
     case idle
     /// 任务正在上传
@@ -93,7 +97,7 @@ public enum CryoUploadState: String {
 /// - uploading: 至少有一个任务正在上传
 /// - paused: 所有任务都已暂停
 /// - completed: 所有任务都已完成
-public enum CryoUploadBatchState: String {
+public enum CryoUploadBatchState: String, Sendable {
     /// 所有任务都未开始或无任务
     case idle
     /// 至少有一个任务正在上传
@@ -105,17 +109,11 @@ public enum CryoUploadBatchState: String {
 }
 
 // MARK: - 上传任务泛型结构体
-/// 泛型上传任务结构体
+/// 上传队列中一次独立提交的进度、状态和模型。
 ///
-/// 用于描述一个上传任务的详细信息，支持与后端返回的泛型模型类型自动关联。
-///
-/// - Model: 响应模型类型，需遵循 `CryoJSONParseable` 协议
-///
-/// ### 使用示例
-/// ```swift
-/// let task = CryoUploadTask<UploadModel>(id: UUID(), files: [item], progress: 0, state: .idle)
-/// ```
-public struct CryoUploadTask<Model: CryoJSONParseable>: Identifiable, Equatable {
+/// 通过管理器的 getTask(id:) 获取。客户端支持 Decodable 与 CryoJSONParseable，
+/// 独立初始化沿用 CryoJSONParseable。显式要求模型时无法解码将进入 failed。
+public struct CryoUploadTask<Model: Sendable>: Identifiable, Equatable, Sendable {
     /// 任务唯一ID
     public let id: UUID
     /// 上传的文件项
@@ -130,90 +128,55 @@ public struct CryoUploadTask<Model: CryoJSONParseable>: Identifiable, Equatable 
     public var cryoResult: CryoResult?
     /// 上传后自动解析的响应数据模型
     public var model: Model?
+    /// 最后一次传输、业务或解码失败的具体原因。
+    public internal(set) var failure: CryoFailure?
+    /// 排队时的登录边界，重试和恢复不得改用新账号。
+    var generation: UUID?
+    /// 本次尝试的暂停状态，创建底层任务前也可以安全暂停。
+    var control: TransferControl?
     /// 判断两个任务是否同一任务（根据ID）
     public static func == (lhs: CryoUploadTask<Model>, rhs: CryoUploadTask<Model>) -> Bool { lhs.id == rhs.id }
 }
 
 // MARK: - 上传管理器（支持泛型模型，批量/单个任务管理）
-/// 批量/单任务上传管理器（支持泛型模型响应）
+/// 管理上传队列。一个任务可包含多个文件，支持暂停、恢复、取消和观察进度。
 ///
-/// 1. 支持本地文件和二进制内存数据上传；
-/// 2. 支持全局和任务级别表单参数（全局参数可被任务参数覆盖）；
-/// 3. 支持多文件合并为一个任务，文件和参数一同拼接到 multipart/form-data；
-/// 4. 支持任务进度、队列/并发控制、暂停/恢复/取消/删除等操作；
-/// 5. 泛型响应类型，自动解析响应为你的自定义模型；
+/// 推荐通过客户端的 uploadManager 创建，复用登录会话和响应规则。客户端支持
+/// Decodable 或 CryoJSONParseable 模型，独立初始化要求 CryoJSONParseable。
+/// 模型都需要遵循 Sendable。解码失败时任务进入 failed，不会重新上传文件。
 ///
-/// - Note:
-///   - 需要准确判断上传结果(成功或失败),必须传入自定义拦截器，且该拦截器继承自`CryoDefaultInterceptor`，并配置好响应数据结构（见下方示例）。
-///   - 泛型`Model`必须实现`CryoJSONParseable`协议，见下方示例。
-/// - SeeAlso: ``CryoUploadFile``, ``CryoUploadTask``
-///
-/// ### 配置拦截器和响应结构示例
+/// ### 独立队列示例
 /// ```swift
-/// // 自定义拦截器，必须继承 CryoDefaultInterceptor
-/// class UploadInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
-///     init(){
-///         let responseConfig = UploadResponseConfig()
-///         super.init(responseConfig: responseConfig)  // 配置响应结构
+/// // 服务返回 {"status":200,"data":{"url":"https://example.com/image.png"}}。
+/// struct UploadModel: CryoJSONParseable, Sendable {
+///     let url: String
+///     init?(json: JSON) {
+///         guard let url = json["url"].string else { return nil }
+///         self.url = url
 ///     }
 /// }
 ///
-/// // 配置响应结构（支持深层数据）
-/// final class UploadResponseConfig: CryoDefaultResponseConfiguration, @unchecked Sendable {
-///     override func extractData(from json: JSON, originalData: Data) -> Result<Data, any Error> {
-///         let targetData = json["data"]
-///         if !targetData.exists() || targetData.type == .null { return .success(originalData) }
-///         do {
-///             let validData: Data = try targetData.rawData()
-///             return .success(validData)
-///         } catch {
-///             return .failure(error)
-///         }
-///     }
-///     override func extractFailureReason(from json: JSON, originalData: Data) -> String? {
-///         json["success"].string
-///     }
-///     override func isSuccess(json: JSON) -> Bool {
-///         return json["status"].intValue == 200
-///     }
-/// }
-/// ```
-///
-/// ### 泛型响应模型示例
-/// ```swift
-/// class UploadModel: CryoJSONParseable {
-///     var url_viewer: String = ""
-///     var display_url: String = ""
-///     let id = UUID()
-///     required init?(json: JSON) {
-///         url_viewer = json.string("url_viewer", defaultValue: "")
-///         display_url = json.string("display_url", defaultValue: "")
-///     }
-/// }
-/// ```
-///
-/// ### 使用示例
-/// ```swift
-/// let uploadManager = CryoUploadManager<UploadModel>(
-///     uploadURL: URL(string: "https://api.imgbb.com/1/upload")!,
-///     parameters: ["key": "xxx"],
-///     maxConcurrentUploads: 3,
-///     interceptor: UploadInterceptor()
+/// // 配置成功码和提取字段即可，模型会收到 data 中的对象。
+/// let interceptor = CryoDefaultInterceptor(
+///     responseConfig: .standard(codeKey: "status", successCodes: [200])
 /// )
-///
-/// let fileItem = CryoUploadFile(data: imageData, name: "image", fileName: "photo.jpg", mimeType: "image/jpeg")
-/// let taskID = await uploadManager.addTask(files: [fileItem])
-/// await uploadManager.startTask(id: taskID)
+/// let manager = CryoUploadManager<UploadModel>(
+///     uploadURL: URL(string: "https://example.com/upload")!,
+///     interceptor: interceptor
+/// )
+/// let file = CryoUploadFile(data: imageData, name: "image", fileName: "photo.jpg", mimeType: "image/jpeg")
+/// let taskID = await manager.addTask(files: [file])
+/// await manager.startTask(id: taskID)
 /// ```
-///
-public actor CryoUploadManager<Model: CryoJSONParseable> {
+/// - SeeAlso: ``CryoUploadFile``, ``CryoUploadTask``
+public actor CryoUploadManager<Model: Sendable> {
     // MARK: - 基本属性
     /// 队列唯一标识
     public let identifier: String
     /// 全局上传API接口URL
     public let uploadURL: URL
     /// 全局表单参数
-    public let parameters: [String: Any]?
+    public let parameters: CryoParameters?
     /// 全局HTTP请求头
     public let headers: HTTPHeaders?
     /// 最大并发上传数
@@ -221,6 +184,12 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
 
     // 任务存储
     internal var tasks: [UUID: CryoUploadTask<Model>] = [:]
+    /// 客户端工厂使用的队列配置，独立初始化时为空。
+    private let queue: QueueConfiguration?
+    /// 客户端上传端点。
+    private let endpoint: CryoEndpoint?
+    /// 显式选择的严格解码方式。
+    private let decode: @Sendable (Data) throws -> Model
     private let session: Session
     private let logging: CryoLogConfiguration
     /// 暂停只释放名额，取消或完成才移除请求批次。
@@ -235,17 +204,17 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     internal var tokenManager: CryoTokenManaging
     // MARK: - 链式闭包事件属性
     /// 单任务状态更新回调（每当某个上传任务变化时触发）
-    private var _onUploadDidUpdate: ((CryoUploadTask<Model>) -> Void)?
+    private var _onUploadDidUpdate: (@MainActor @Sendable (CryoUploadTask<Model>) -> Void)?
     /// 批量总体进度或批量状态更新回调（如所有任务进度、整体状态变化时触发）
-    private var _onProgressUpdate: ((Double, CryoUploadBatchState) -> Void)?
+    private var _onProgressUpdate: (@MainActor @Sendable (Double, CryoUploadBatchState) -> Void)?
     /// 所有任务列表变化回调（任务有增删或状态变更时触发，含全部状态）
-    private var _onTasksUpdate: (([CryoUploadTask<Model>]) -> Void)?
+    private var _onTasksUpdate: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     /// 未完成任务列表变化回调（上传中、等待、暂停、失败等非完成状态变化时触发）
-    private var _onActiveTasksUpdate: (([CryoUploadTask<Model>]) -> Void)?
+    private var _onActiveTasksUpdate: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     /// 已完成任务列表变化回调（完成任务变化时触发）
-    private var _onCompletedTasksUpdate: (([CryoUploadTask<Model>]) -> Void)?
+    private var _onCompletedTasksUpdate: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     /// 失败任务列表变化回调（任务失败相关变化时触发）
-    private var _onFailureTasksUpdated: (([CryoUploadTask<Model>]) -> Void)?
+    private var _onFailureTasksUpdated: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     
     
     /// 初始化方法（必填上传URL、拦截器，其它参数可选）
@@ -255,7 +224,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     ///   - parameters: 全局表单参数
     ///   - headers: 全局HTTP请求头
     ///   - maxConcurrentUploads: 最大并发上传数
-    ///   - interceptor: 必须继承自DefaultInterceptor
+    ///   - interceptor: 可直接传入配置好响应规则的 CryoDefaultInterceptor。
     ///   - session: 请求会话，建议与 CryoRequest 配置共用。
     ///   - logging: 调试日志配置，DEBUG 默认详细输出，Release 不输出。
     ///   - tokenManager: Token管理器，默认DefaultTokenManager
@@ -264,14 +233,17 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     public init(
         identifier: String = UUID().uuidString,
         uploadURL: URL,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: HTTPHeaders? = nil,
         maxConcurrentUploads: Int = 3,
         interceptor: CryoDefaultInterceptor,
         tokenManager: CryoTokenManaging = CryoDefaultTokenManager(),
         session: Session = .default,
         logging: CryoLogConfiguration = .init()
-    ) {
+    ) where Model: CryoJSONParseable {
+        queue = nil
+        endpoint = nil
+        decode = { try BusinessModel.decode(Model.self, json: JSON(data: $0, options: .fragmentsAllowed)) }
         self.session = session
         self.logging = logging
         self.identifier = identifier
@@ -283,13 +255,30 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
         self.tokenManager = tokenManager
     }
 
+    /// 使用客户端的会话和接口配置，每次开始上传都创建独立认证上下文。
+    init(identifier: String, queue: QueueConfiguration, endpoint: CryoEndpoint, url: URL,
+         limit: Int, decode: @escaping @Sendable (Data) throws -> Model) {
+        self.queue = queue
+        self.endpoint = endpoint
+        self.decode = decode
+        session = queue.config.session
+        logging = queue.config.logging
+        self.identifier = identifier
+        uploadURL = url
+        parameters = nil
+        headers = nil
+        maxConcurrentUploads = limit
+        interceptor = CryoDefaultInterceptor()
+        tokenManager = queue.config.tokenManager
+    }
+
     // MARK: - 链式闭包事件注册
     /// 注册单任务更新事件
     ///
     /// - Parameter handler: 任务更新回调
     /// - Returns: Self
     @discardableResult
-    public func uploadDidUpdate(_ handler: @escaping (CryoUploadTask<Model>) -> Void) -> Self {
+    public func uploadDidUpdate(_ handler: @escaping @MainActor @Sendable (CryoUploadTask<Model>) -> Void) -> Self {
         self._onUploadDidUpdate = handler
         return self
     }
@@ -298,7 +287,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     /// - Parameter handler: 总体进度变化回调
     /// - Returns: Self
     @discardableResult
-    public func onProgressUpdate(_ handler: @escaping (Double, CryoUploadBatchState) -> Void) -> Self {
+    public func onProgressUpdate(_ handler: @escaping @MainActor @Sendable (Double, CryoUploadBatchState) -> Void) -> Self {
         self._onProgressUpdate = handler
         return self
     }
@@ -307,7 +296,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     /// - Parameter handler: 所有任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onTasksUpdate(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
+    public func onTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onTasksUpdate = handler
         return self
     }
@@ -316,7 +305,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     /// - Parameter handler: 未完成任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onActiveTasksUpdate(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
+    public func onActiveTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onActiveTasksUpdate = handler
         return self
     }
@@ -326,7 +315,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     /// - Parameter handler: 未完成任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onFailureTasksUpdated(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
+    public func onFailureTasksUpdated(_ handler: @escaping @MainActor @Sendable ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onFailureTasksUpdated = handler
         return self
     }
@@ -337,7 +326,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     /// - Parameter handler: 已完成任务变化回调
     /// - Returns: Self
     @discardableResult
-    public func onCompletedTasksUpdate(_ handler: @escaping ([CryoUploadTask<Model>]) -> Void) -> Self {
+    public func onCompletedTasksUpdate(_ handler: @escaping @MainActor @Sendable ([CryoUploadTask<Model>]) -> Void) -> Self {
         self._onCompletedTasksUpdate = handler
         return self
     }
@@ -361,7 +350,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
             state: .idle,
             response: nil,
             cryoResult: nil,
-            model: nil
+            model: nil, generation: queue?.scope?.id
         )
         tasks[id] = task
         notifyTaskListUpdate()
@@ -374,19 +363,48 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     /// - Parameter id: 任务ID
     public func startTask(id: UUID) {
         guard var task = tasks[id], [.idle, .paused, .cancelled, .failed].contains(task.state) else { return }
+        if task.state == .failed || task.state == .cancelled {
+            task.progress = 0
+            task.failure = nil
+            task.response = nil
+            task.cryoResult = nil
+        }
         if running.count < maxConcurrentUploads {
             task.state = .uploading
             tasks[id] = task
             pendingQueue.removeAll { $0 == id }
             running.insert(id)
-            if let existing = task.response, attempts[id] != nil {
-                existing.resume()
+            if task.generation != queue?.scope?.id {
+                releaseTask(id)
+                task.control = nil
+                task.state = .failed
+                task.failure = .wrapping(CryoTransferError.accountChanged, response: nil, responseData: nil)
+                tasks[id] = task
+                notifySingleTaskUpdate(task: task)
+                notifyTaskListUpdate()
+                notifyProgressAndBatchState()
                 return
             }
-            task.progress = 0
+            if let control = task.control, attempts[id] != nil {
+                control.resume()
+                return
+            }
             let attempt = UUID()
             attempts[id] = attempt
-            let started = ProcessInfo.processInfo.systemUptime
+            if let queue, let endpoint {
+                do {
+                    let policy = RequestPolicy(endpoint, config: queue.config, headers: [])
+                    guard task.generation == nil || task.generation == policy.generation else {
+                        throw CryoTransferError.accountChanged
+                    }
+                    let result = try MultipartUpload.start(endpoint, config: queue.config, policy: policy,
+                                                           files: task.files, parameters: [:])
+                    observe(result, task: task, attempt: attempt)
+                } catch {
+                    finish(id, attempt, .failure(.wrapping(error, response: nil, responseData: nil)))
+                }
+                return
+            }
             let authenticationContext = interceptor.authenticationSession == nil
                 ? nil
                 : RequestAuthenticationContext()
@@ -426,20 +444,10 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
                 interceptor: interceptorAdapter
             )
             .validate(statusCode: 200..<300)
-            .uploadProgress { [weak self] progress in
-                Task { await self?.onProgress(id: id, attempt: attempt, progress: progress.fractionCompleted) }
-            }
-            .response { [weak self] response in
-                Task { await self?.onComplete(id: id, attempt: attempt, response: response, started: started) }
-            }
             if !session.startRequestsImmediately { request.resume() }
-            task.cryoResult = CryoResult(
-                request: request, session: session, logging: logging,
-                interceptor: self.interceptor,
-                authenticationContext: authenticationContext
-            )
-            task.response = request
-            tasks[id] = task
+            let result = CryoResult(request: request, session: session, logging: logging,
+                                    interceptor: interceptor, authenticationContext: authenticationContext)
+            observe(result, task: task, attempt: attempt)
         } else {
             if !pendingQueue.contains(id) {
                 pendingQueue.append(id)
@@ -456,7 +464,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     public func pauseTask(id: UUID) {
         if var task = tasks[id], task.state == .uploading || pendingQueue.contains(id) {
             pendingQueue.removeAll { $0 == id }
-            task.response?.suspend()
+            task.control?.pause()
             running.remove(id)
             task.state = .paused
             tasks[id] = task
@@ -490,6 +498,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     public func cancelTask(id: UUID) {
         if var task = tasks[id], [.uploading, .paused, .idle, .failed].contains(task.state) {
             releaseTask(id)
+            task.control = nil
             task.response = nil
             task.cryoResult = nil
             task.state = .cancelled
@@ -593,62 +602,40 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
         notifyProgressAndBatchState()
         notifySingleTaskUpdate(task: task)
     }
-    private func onComplete(id: UUID, attempt: UUID, response: AFDataResponse<Data?>, started: TimeInterval) async {
+    /// 新旧队列均复用普通响应管线。模型解码失败不重新提交文件。
+    private func observe(_ result: CryoResult, task: CryoUploadTask<Model>, attempt: UUID) {
+        var current = task
+        let id = task.id
+        current.cryoResult = result
+        current.response = result.handle.transfer?.request
+        current.control = current.response.map(TransferControl.init)
+        tasks[id] = current
+        result.progress { [weak self] progress in
+            Task { await self?.onProgress(id: id, attempt: attempt, progress: progress) }
+        }
+        result.handleInterceptedResponse(completeData: false, transform: { [decode] in try decode($0) },
+            transformErrorMessage: { $0.localizedDescription }, success: .callback { [weak self] model in
+                Task { await self?.finish(id, attempt, .success(model)) }
+            }, failure: { [weak self] failure in
+                Task { await self?.finish(id, attempt, .failure(failure)) }
+            })
+    }
+
+    /// 只交付仍属于当前尝试的结果，释放并发名额后推进队列。
+    private func finish(_ id: UUID, _ attempt: UUID, _ result: Result<Model, CryoFailure>) {
         guard attempts[id] == attempt, var task = tasks[id] else { return }
         attempts[id] = nil
-        pendingQueue.removeAll { $0 == id }
-        var logFailure: CryoFailure?
+        task.control = nil
         running.remove(id)
-
-        // 取消优先
-        if let afError = response.error?.asAFError, afError.isExplicitlyCancelledError {
-            task.state = .cancelled
-            let failure = CryoFailure(
-                kind: .cancelled,
-                message: "请求已取消",
-                statusCode: response.response?.statusCode,
-                responseData: response.data,
-                underlyingError: afError
-            ).attachingAuthenticationRevision(task.cryoResult?.authenticationContext?.revision)
-            interceptor.handleFailure(failure, request: response.request)
-        } else if let error = response.error as NSError?, error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled {
-            task.state = .cancelled
-            let failure = CryoFailure(
-                kind: .cancelled,
-                message: "请求已取消",
-                statusCode: response.response?.statusCode,
-                responseData: response.data,
-                underlyingError: error
-            ).attachingAuthenticationRevision(task.cryoResult?.authenticationContext?.revision)
-            interceptor.handleFailure(failure, request: response.request)
-        } else if let recorded = task.cryoResult?.authenticationContext?.recordedHTTPFailure(status: response.response?.statusCode) {
-            task.state = .failed
-            logFailure = recorded.failure
-            if !recorded.consumed { interceptor.handleFailure(recorded.failure, request: response.request) }
-        } else {
-            // 在 actor 内同步处理业务拦截和模型解析，避免并发回调覆盖状态
-            switch self.interceptor.interceptResponse(response) {
-            case .success(let businessData):
-                task.progress = 1.0
-                task.state = .completed
-                if let json = try? JSON(data: businessData) {
-                    task.model = json.toModel(Model.self)
-                }
-            case .failure(let error):
-                task.state = .failed
-                let failure = CryoFailure.wrapping(
-                    error,
-                    response: response.response,
-                    responseData: response.data,
-                    authenticationRevision: task.cryoResult?.authenticationContext?.revision
-                )
-                logFailure = failure
-                interceptor.handleFailure(failure, request: response.request)
-            }
-        }
-
-        if let request = task.response, task.state != .cancelled {
-            logging.write(request, started: started, data: response.data, failure: logFailure)
+        pendingQueue.removeAll { $0 == id }
+        switch result {
+        case .success(let model):
+            task.progress = 1
+            task.model = model
+            task.state = .completed
+        case .failure(let failure):
+            task.failure = failure
+            task.state = failure.kind == .cancelled ? .cancelled : .failed
         }
         tasks[id] = task
         notifyTaskListUpdate()
@@ -656,7 +643,7 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
         notifySingleTaskUpdate(task: task)
         checkAndStartNext()
     }
-    
+
     // MARK: - 调度与并发控制
     private func checkAndStartNext() {
         while running.count < maxConcurrentUploads, !pendingQueue.isEmpty {
@@ -671,41 +658,35 @@ public actor CryoUploadManager<Model: CryoJSONParseable> {
     // MARK: - 事件推送
     /// 通知单个任务变化
     private func notifySingleTaskUpdate(task: CryoUploadTask<Model>) {
-//        _onUploadDidUpdate?(task)
         if let handler = _onUploadDidUpdate {
-            Task { await MainActor.run { handler(task) } }
+            DispatchQueue.main.async { handler(task) }
         }
     }
-    /// 通知任务列表变化
+    /// 按管理器生成快照的顺序交给主队列，避免旧进度覆盖新状态。
     private func notifyTaskListUpdate() {
         let all = allTasks()
         let active = activeTasks()
         let completed = completedTasks()
         let failed = failedTasks()
         if let handler = _onTasksUpdate {
-            Task { await MainActor.run { handler(all) } }
+            DispatchQueue.main.async { handler(all) }
         }
         if let handler = _onActiveTasksUpdate {
-            Task { await MainActor.run { handler(active) } }
+            DispatchQueue.main.async { handler(active) }
         }
         if let handler = _onCompletedTasksUpdate {
-            Task { await MainActor.run { handler(completed) } }
+            DispatchQueue.main.async { handler(completed) }
         }
         if let handler = _onFailureTasksUpdated {
-            Task { await MainActor.run { handler(failed) } }
+            DispatchQueue.main.async { handler(failed) }
         }
-//        _onTasksUpdate?(all)
-//        _onActiveTasksUpdate?(active)
-//        _onCompletedTasksUpdate?(completed)
-//        _onFailureTasksUpdated?(failed)
     }
     /// 通知总体进度和批量状态
     private func notifyProgressAndBatchState() {
         let progress = calcOverallProgress()
         let batch = calcBatchState()
-//        _onProgressUpdate?(progress, batch)
         if let handler = _onProgressUpdate {
-            Task { await MainActor.run { handler(progress,batch) } }
+            DispatchQueue.main.async { handler(progress, batch) }
         }
     }
     

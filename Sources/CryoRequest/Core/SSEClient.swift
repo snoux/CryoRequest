@@ -26,7 +26,7 @@ public extension CryoRequest {
     @MainActor
     func sseClient(
         path: String,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: [HTTPHeader] = [],
         timeout: TimeInterval = 60,
         autoReconnect: Bool = true,

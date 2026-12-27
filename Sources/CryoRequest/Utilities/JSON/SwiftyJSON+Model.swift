@@ -169,102 +169,16 @@ public protocol CryoJSONParseable {
     init?(json: JSON)
 }
 
-// MARK: - Codable 自动桥接支持（测试/临时版本）
-
-/// ⚠️ 测试/临时版本：为同时实现 Codable 的类型提供 CryoJSONParseable 自动桥接
-///
-/// 此功能为测试版本，可能会在后续版本中调整或移除。
-/// 当模型同时实现 `Codable` 和 `CryoJSONParseable` 时，无需手动实现 `init?(json:)`，
-/// 系统会自动使用 Codable 的 Decodable 能力进行解析。
-///
-/// ### 使用示例
-/// ```swift
-/// // 方式1：自动桥接（最简单，无默认值需求）
-/// struct NewModel: Codable, CryoJSONParseable {
-///     let title: String
-///     var id = UUID()
-///     // 无需实现 init?(json:) 或 init(from decoder:)，自动从 Codable 桥接
-/// }
-///
-/// // 方式2：自定义 Decodable 实现（支持默认值）
-/// struct NewModel: Codable, CryoJSONParseable {
-///     let title: String
-///     let status: Int
-///
-///     enum CodingKeys: String, CodingKey {
-///         case title, status
-///     }
-///
-///     // 实现自定义解码
-///     init(from decoder: Decoder) throws {
-///         let container = try decoder.container(keyedBy: CodingKeys.self)
-///         title = try container.decodeIfPresent(String.self, forKey: .title) ?? "默认标题"
-///         status = try container.decodeIfPresent(Int.self, forKey: .status) ?? 0
-///     }
-///     // 注意：如果实现了 init(from decoder:)，自动桥接会优先使用它
-/// }
-///
-/// // 方式3：手动实现 init?(json:)（特殊场景）
-/// struct NewModel: Codable, CryoJSONParseable {
-///     let title: String
-///     init?(json: JSON) {
-///         self.title = json.string("title", defaultValue: "默认标题")
-///     }
-/// }
-/// ```
-///
-/// - Note:
-///   - ⚠️ 此功能为测试版本，API 可能会变化
-///   - **优先级**：`init(from decoder:)` > `init?(json:)` > 自动桥接
-///   - 如果实现了自定义 `init(from decoder:)`，自动桥接会优先使用它（完全支持默认值）
-///   - 如果手动实现了 `init?(json:)`，则优先使用手动实现
-///   - 自动桥接使用 `JSONDecoder` 进行解码，支持所有 Codable 特性（如 CodingKeys、自定义解码等）
-///   - 性能：需要将 JSON 转换为 Data 再解码，性能略低于直接解析，但可接受
-///   - **默认值支持**：自动桥接不支持默认值，如需默认值请使用方式2（自定义 `init(from decoder:)`）
+/// 同时遵循 Decodable 时提供默认桥接。显式实现 init(json:) 会覆盖这个默认实现。
 extension CryoJSONParseable where Self: Decodable {
-    /// 从 JSON 自动桥接初始化（使用 Codable）
-    ///
-    /// ⚠️ 测试/临时版本：此方法会自动将 SwiftyJSON.JSON 转换为 Data，然后使用 JSONDecoder 解码。
-    ///
-    /// - Parameter json: SwiftyJSON.JSON 对象
-    /// - Returns: 解码后的模型实例，失败返回 nil
-    ///
-    /// - Note:
-    ///   - 如果模型实现了自定义 `init(from decoder:)`，会自动使用它（支持默认值）
-    ///   - 如果模型手动实现了 `init?(json:)`，会优先使用手动实现
-    ///   - 自动桥接不支持默认值，如需默认值请实现自定义 `init(from decoder:)`
+    /// 使用 JSONDecoder 解码，失败返回 nil。不会打印业务正文或凭证。
     public init?(json: JSON) {
-        // 步骤1：将 JSON 转换为 Data
-        // 使用 json.rawData() 方法，这是 SwiftyJSON 提供的标准方法
-        guard let data = try? json.rawData() else {
-            #if DEBUG
-            debugPrint("[CryoJSONParseable] ⚠️ Codable 自动桥接失败: JSON 转 Data 失败")
-            #endif
+        guard let data = try? json.rawData(), let model = try? JSONDecoder().decode(Self.self, from: data) else {
             return nil
         }
-        
-        // 步骤2：使用 JSONDecoder 解码为 Codable 类型
-        // 如果模型实现了自定义 init(from decoder:)，会自动使用它
-        do {
-            let decoder = JSONDecoder()
-            // 可以在这里配置 decoder 的选项，如日期格式、键名策略等
-            // decoder.dateDecodingStrategy = .iso8601
-            // decoder.keyDecodingStrategy = .convertFromSnakeCase
-            
-            self = try decoder.decode(Self.self, from: data)
-        } catch {
-            // 解码失败，返回 nil
-            // 在 DEBUG 模式下打印错误信息，便于调试
-            #if DEBUG
-            debugPrint("[CryoJSONParseable] ⚠️ Codable 自动桥接失败: \(error)")
-            debugPrint("[CryoJSONParseable] JSON 内容: \(json)")
-            #endif
-            return nil
-        }
+        self = model
     }
 }
-
-// MARK: - SwiftyJSON 模型转换扩展
 
 public extension JSON {
     /// 从JSON中提取目标数据为Data

@@ -1,15 +1,16 @@
 import XCTest
+import os
 import Alamofire
 @testable import CryoRequest
 
 /// 测试用拦截器，记录统一全局失败入口收到的内容。
 private final class FailureObservingInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
-    private(set) var receivedFailure: CryoFailure?
-    private(set) var receivedRequest: URLRequest?
+    private let latest = OSAllocatedUnfairLock<(CryoFailure, URLRequest?)?>(initialState: nil)
+    var receivedFailure: CryoFailure? { latest.withLock { $0?.0 } }
+    var receivedRequest: URLRequest? { latest.withLock { $0?.1 } }
 
     override func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
-        receivedFailure = failure
-        receivedRequest = request
+        latest.withLock { $0 = (failure, request) }
     }
 }
 
@@ -160,6 +161,58 @@ final class CryoRequestTests: XCTestCase {
         XCTAssertEqual(failure.responseData, body)
     }
 
+    #if os(macOS)
+    /// 只允许已审核的继承链手动声明并发安全。新增声明时提示维护者先检查隔离方式。
+    func testUncheckedSendableIsLimitedToReviewedClasses() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/CryoRequest")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        let reviewed = ["CryoDefaultResponseConfiguration", "CryoDefaultTokenManager",
+                        "CryoDefaultInterceptor", "SessionInterceptor"]
+        var checkedFiles = 0
+        for case let file as URL in files where file.pathExtension == "swift" {
+            checkedFiles += 1
+            let code = try String(contentsOf: file, encoding: .utf8)
+                .split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .joined(separator: "\n")
+            let declarations = code.matches(of: /\bclass\s+(\w+)\s*:[^{]*?@unchecked\s+Sendable\b/)
+            for match in declarations {
+                XCTAssertTrue(reviewed.contains(String(match.1)), "\(file.lastPathComponent) 中的 \(match.1) 需要并发审查")
+            }
+            XCTAssertEqual(code.matches(of: /@unchecked\s+Sendable\b/).count, declarations.count,
+                           "\(file.lastPathComponent) 有未经审查的手动并发声明")
+        }
+        XCTAssertGreaterThan(checkedFiles, 0)
+    }
+    #endif
+
+    /// 多个请求共用默认拦截器和凭证存储时，每次解析只读取自己的响应。
+    func testSharedDefaultInterceptorAndTokenStore() async throws {
+        let tokens = CryoDefaultTokenManager(token: "initial")
+        let interceptor = CryoDefaultInterceptor(responseConfig: CryoDefaultResponseConfiguration())
+        let url = try XCTUnwrap(URL(string: "https://example.invalid"))
+        let responses = try (0..<64).map { index in
+            try makeResponse(statusCode: 200, data: Data("{\"id\":\(index)}".utf8), validationError: false)
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (index, response) in responses.enumerated() {
+                group.addTask {
+                    await tokens.setToken(index.isMultiple(of: 2) ? "even" : "odd")
+                    let adapted = await interceptor.interceptRequest(URLRequest(url: url), tokenManager: tokens)
+                    let header = try XCTUnwrap(adapted.value(forHTTPHeaderField: "Authorization"))
+                    XCTAssertTrue(["Bearer even", "Bearer odd"].contains(header))
+                    let body = try interceptor.interceptResponse(response).get()
+                    XCTAssertEqual(body, response.data)
+                }
+            }
+            try await group.waitForAll()
+        }
+        await tokens.clearToken()
+        let anonymous = await interceptor.interceptRequest(URLRequest(url: url), tokenManager: tokens)
+        XCTAssertNil(anonymous.value(forHTTPHeaderField: "Authorization"))
+    }
+
     func testDefaultInterceptorContinuesNormalFlowFor2xxResponse() throws {
         let interceptor = CryoDefaultInterceptor()
         let body = Data(#"{"message":"ok"}"#.utf8)
@@ -173,7 +226,7 @@ final class CryoRequestTests: XCTestCase {
         XCTAssertEqual(data, body)
     }
 
-    func testGlobalFailureHandlerRunsBeforeLocalFailureCallback() throws {
+    @MainActor func testGlobalFailureHandlerRunsBeforeLocalFailureCallback() throws {
         let interceptor = FailureObservingInterceptor()
         let session = Session(startRequestsImmediately: false)
         let url = try XCTUnwrap(URL(string: "https://example.com/test"))

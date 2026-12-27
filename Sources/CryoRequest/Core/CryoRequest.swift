@@ -1,11 +1,15 @@
 import Foundation
 import Alamofire
 
+/// 请求参数字典。混合类型的参数可写成 `let params: CryoParameters = ["name": "小明", "age": 18]`。
+/// 值需要符合所选编码器的格式要求。
+public typealias CryoParameters = [String: any Sendable]
+
 // MARK: - 配置对象
 
 /// 客户端默认配置。单个接口可分别覆盖凭证、请求适配、响应规则和错误处理。
 public struct CryoRequestConfiguration: Sendable {
-    /// 普通请求、单次流与 SSE 共用的会话。
+    /// 普通请求、上传下载、单次流与 SSE 共用的会话。
     public var session: Session
     /// DEBUG 默认显示详细日志，Release 不输出网络日志。
     public var logging = CryoLogConfiguration()
@@ -26,7 +30,7 @@ public struct CryoRequestConfiguration: Sendable {
     /// 普通错误和登录失效分发规则。
     public var failureHandler: CryoFailureHandler = .init()
     /// 相同的普通请求尚未完成时，选择独立发送、拒绝或共享。默认独立发送。
-    /// 自定义请求预处理器、编码器、凭证管理器或 Session 拦截器可能动态改变请求，详见 CryoDuplicatePolicy。
+    /// 按预处理后的内容比较。无法确认最终请求内容或凭证版本时独立发送。
     public var duplicatePolicy: CryoDuplicatePolicy = .allow
     /// 默认超时时间（秒）
     public var defaultTimeout: TimeInterval
@@ -51,9 +55,13 @@ public struct CryoRequestConfiguration: Sendable {
 
 
 /// HTTP 和事件流客户端。初始化后配置固定，登录状态由会话实时维护。
-public class CryoRequest {
+public final class CryoRequest: Sendable {
+    /// 队列由当前客户端独立持有，仅在调用管理器工厂时登记任务。
+    let managers = ClientManagers()
+    /// 不同客户端使用独立的在途请求表，即便复用了同一登录会话。
     private let flights = RequestFlights()
-    private let configurationActor: CryoRequestConfiguration
+    /// 初始化时复制配置，内部的登录会话仍按引用共享。
+    private let configuration: CryoRequestConfiguration
 
     /// 使用指定的配置初始化 `CryoRequest` 实例。
     ///
@@ -67,7 +75,7 @@ public class CryoRequest {
     ///
     /// - SeeAlso: ``CryoRequestConfiguration``
     public init(configuration: CryoRequestConfiguration = CryoRequestConfiguration()) {
-        self.configurationActor = configuration
+        self.configuration = configuration
     }
 
     /// 使用闭包进行便捷初始化和配置 `CryoRequest` 实例。
@@ -96,7 +104,7 @@ public class CryoRequest {
     // MARK: - 配置管理 API
     /// 获取当前 `CryoRequest` 实例所使用的配置。
     ///
-    /// - Returns: 当前 ``CryoRequestConfiguration`` 实例。
+    /// - Returns: 配置的值副本。更改副本的 baseURL 不会改变已有客户端。登录会话、Token 管理器等引用对象可能仍被共享。
     ///
     /// ### 使用示例
     /// ```swift
@@ -104,24 +112,26 @@ public class CryoRequest {
     /// print("当前基础URL: \(currentConfig.baseURL)")
     /// ```
     public func getConfiguration() -> CryoRequestConfiguration {
-        self.configurationActor
+        self.configuration
     }
 
 }
 
 public extension CryoRequest {
-    /// 发起普通请求。
+    /// 立即开始准备并自动发送普通请求，无需订阅读取。
+    /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。
-    ///   - parameters: 未编码的参数字典。省略时不添加请求体。
+    ///   - parameters: 字典中的值须满足 Sendable 和所选编码器的要求。省略时不添加请求体。
     ///   - headers: 单次请求头。同名字段覆盖默认值，显式 Content-Type 优先于编码器。
     /// - Returns: 已启动的请求。参数编码失败通过结果对象报告。
-    func request(_ endpoint: CryoEndpoint, parameters: [String: Any]? = nil,
+    func request(_ endpoint: CryoEndpoint, parameters: CryoParameters? = nil,
                  headers: [HTTPHeader] = []) -> CryoResult {
         request(endpoint, payload: .dictionary(parameters), headers: headers)
     }
 
-    /// 发起普通请求。
+    /// 立即开始准备并自动发送普通请求，无需订阅读取。
+    /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。
     ///   - parameters: 可编码模型。查询、表单、自定义编码要求模型的顶层为对象。
@@ -133,6 +143,7 @@ public extension CryoRequest {
         return request(endpoint, payload: RequestParameters(parameters, sorted: sorted), headers: headers)
     }
 
+    /// 同步编码参数，凭证获取、预处理和传输登记异步完成。
     private func request(_ endpoint: CryoEndpoint, payload: RequestParameters, headers: [HTTPHeader]) -> CryoResult {
         let config = getConfiguration()
         let policy = RequestPolicy(endpoint, config: config, headers: headers)
@@ -140,31 +151,34 @@ public extension CryoRequest {
         let prepared = PreparedRequest(endpoint, config: config, headers: policy.headers,
                                        parameters: payload, sorted: mode != .allow)
         let logging = config.logging.scoped(to: endpoint)
-        if mode != .allow, let key = FlightKey(prepared, endpoint, config, policy, mode) {
-            return flights.join(key, policy: policy, session: config.session, logging: logging) {
-                self.start(prepared, config, policy)
+        let handle = RequestHandle()
+        let adapter = policy.makeAdapter()
+        handle.start { [flights] in
+            let original = try prepared.asURLRequest()
+            let final = try await adapter.prepare(original)
+            let key = FlightKey(final, endpoint, config, policy, mode)
+            return {
+                try flights.join(key, policy: policy) {
+                    let request = config.session.request(original, interceptor: adapter)
+                        .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
+                        .validate()
+                    // 默认 Session 也要显式启动，避免无订阅的 .allow 请求停在 initialized。
+                    request.resume()
+                    return request
+                }
             }
         }
-        return CryoResult(request: start(prepared, config, policy), session: config.session, logging: logging,
-                          interceptor: policy.response, authenticationContext: policy.context)
-    }
-
-    private func start(_ prepared: PreparedRequest, _ config: CryoRequestConfiguration,
-                       _ policy: RequestPolicy) -> DataRequest {
-        let request = config.session.request(prepared, interceptor: policy.adapter)
-            .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
-            .validate()
-        if !config.session.startRequestsImmediately { request.resume() }
-        return request
+        return CryoResult(handle: handle, session: config.session, logging: logging,
+                          interceptor: policy.response, authenticationContext: policy.context, handlerID: policy.handlerID)
     }
 
     /// 发起单次流式请求，返回后可通过 dataStream() 消费数据。
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。
-    ///   - parameters: 未编码的参数字典。省略时不添加请求体。
+    ///   - parameters: 字典中的值须满足 Sendable 和所选编码器的要求。省略时不添加请求体。
     ///   - headers: 单次请求头。同名字段覆盖默认值，显式 Content-Type 优先于编码器。
     /// - Returns: 已启动的请求。参数编码失败通过结果对象报告。
-    func streamRequest(_ endpoint: CryoEndpoint, parameters: [String: Any]? = nil,
+    func streamRequest(_ endpoint: CryoEndpoint, parameters: CryoParameters? = nil,
                  headers: [HTTPHeader] = []) -> CryoStreamResult {
         streamRequest(endpoint, payload: .dictionary(parameters), headers: headers)
     }
@@ -184,7 +198,7 @@ public extension CryoRequest {
         let config = getConfiguration()
         let policy = RequestPolicy(endpoint, config: config, headers: headers)
         let prepared = PreparedRequest(endpoint, config: config, headers: policy.headers, parameters: payload)
-        let request = config.session.streamRequest(prepared, interceptor: policy.adapter)
+        let request = config.session.streamRequest(prepared, interceptor: policy.makeAdapter())
             .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
             .validate(statusCode: 200..<300)
         if !config.session.startRequestsImmediately { request.resume() }

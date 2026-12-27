@@ -1,0 +1,162 @@
+import os
+import Alamofire
+import Foundation
+import SwiftyJSON
+
+/// 客户端文件任务的配置错误。不会把令牌、签名或文件内容写入错误文本。
+public enum CryoTransferError: LocalizedError, Sendable {
+    /// 方法、编码、表单字段或本地文件名不符合传输要求。
+    case invalidConfiguration
+    /// 当前客户端已经有同名但配置不兼容的队列。
+    case conflictingManager
+    /// 自定义凭证管理器无法提供可校验的账号边界。
+    case unknownAccount
+    /// 任务入队后发生登录、登出或账号切换。
+    case accountChanged
+
+    /// 给调用者的配置或账号错误说明。
+    public var errorDescription: String? {
+        switch self {
+        case .invalidConfiguration: return "请检查文件传输的地址、方法、编码、文件和表单参数"
+        case .conflictingManager: return "同名任务管理器配置冲突，请复用原配置或更换标识"
+        case .unknownAccount: return "认证队列需要 CryoSession 或内置凭证管理器"
+        case .accountChanged: return "登录账号已变化，请重新添加任务"
+        }
+    }
+}
+
+/// 一次上传共享的表单构造。磁盘文件交给 Alamofire 流式编码。
+enum MultipartUpload {
+    /// 以单个 multipart 请求提交所有文件，自动生成匹配的 boundary。
+    static func start(_ endpoint: CryoEndpoint, config: CryoRequestConfiguration, policy: RequestPolicy,
+                      files: [CryoUploadFile], parameters: [String: String]) throws -> CryoResult {
+        try validate(endpoint)
+        guard !files.isEmpty else { throw CryoTransferError.invalidConfiguration }
+        let form = MultipartFormData()
+        for file in files {
+            let name: String
+            switch file.file {
+            case .fileURL(let url): name = file.fileName ?? url.lastPathComponent
+            case .fileData: name = file.fileName ?? UUID().uuidString
+            }
+            guard valid(file.name), valid(name), file.mimeType.map(valid) ?? true else {
+                throw CryoTransferError.invalidConfiguration
+            }
+            switch file.file {
+            case .fileData(let data):
+                form.append(data, withName: file.name, fileName: name,
+                            mimeType: file.mimeType ?? "application/octet-stream")
+            case .fileURL(let url):
+                form.append(url, withName: file.name, fileName: name, mimeType: file.mimeType ?? mimeTypeForURL(url).mime)
+            }
+        }
+        for (key, value) in parameters {
+            guard valid(key) else { throw CryoTransferError.invalidConfiguration }
+            form.append(Data(value.utf8), withName: key)
+        }
+        var headers = policy.headers
+        headers.remove(name: "Content-Type")
+        headers.remove(name: "Content-Length")
+        var request = try URLRequest(url: endpoint.fullURL(with: config.baseURL), method: endpoint.method, headers: headers)
+        guard HTTPOrigin(request.url) != nil else { throw CryoTransferError.invalidConfiguration }
+        request.timeoutInterval = endpoint.timeout > 0 ? endpoint.timeout : config.defaultTimeout
+        let adapter = policy.makeAdapter(multipartType: form.contentType)
+        let upload = config.session.upload(multipartFormData: form, with: request, interceptor: adapter)
+            .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
+            .validate(statusCode: 200..<300)
+        upload.resume()
+        return CryoResult(request: upload, session: config.session, logging: config.logging.scoped(to: endpoint),
+                          interceptor: policy.response, authenticationContext: policy.context, handlerID: policy.handlerID)
+    }
+
+    /// 只接受有请求体的上传方法，表单编码由 SDK 负责。
+    static func validate(_ endpoint: CryoEndpoint) throws {
+        guard [.post, .put, .patch].contains(endpoint.method), case .automatic = endpoint.encoding else {
+            throw CryoTransferError.invalidConfiguration
+        }
+    }
+
+    /// 禁止字段名或文件名注入额外表单头。
+    private static func valid(_ value: String) -> Bool {
+        !value.isEmpty && value.rangeOfCharacter(from: .newlines.union(CharacterSet(charactersIn: "\""))) == nil
+    }
+}
+
+public extension CryoRequest {
+    /// 上传一个本地文件或 Data。使用 POST、PUT 或 PATCH 与自动编码，单次请求头覆盖客户端设置。
+    /// - Returns: 可取消的结果。进度和模型读取与普通请求一致，解析失败不会重传。
+    func upload(_ endpoint: CryoEndpoint, file: CryoUploadFile, parameters: [String: String] = [:],
+                headers: [HTTPHeader] = []) -> CryoResult {
+        upload(endpoint, files: [file], parameters: parameters, headers: headers)
+    }
+
+    /// 一次 multipart 提交多个文件及文本字段。编码器负责 Content-Type 和 boundary。
+    /// - Returns: 一个共享表单的请求结果。空文件列表或配置错误在读取时报告。
+    func upload(_ endpoint: CryoEndpoint, files: [CryoUploadFile], parameters: [String: String] = [:],
+                headers: [HTTPHeader] = []) -> CryoResult {
+        let config = getConfiguration()
+        let policy = RequestPolicy(endpoint, config: config, headers: headers)
+        do {
+            return try MultipartUpload.start(endpoint, config: config, policy: policy, files: files, parameters: parameters)
+        } catch {
+            let handle = RequestHandle()
+            handle.start { throw error }
+            return CryoResult(handle: handle, session: config.session, logging: config.logging,
+                              interceptor: policy.response, authenticationContext: policy.context, handlerID: policy.handlerID)
+        }
+    }
+
+    /// 下载完整 URL。跨源时不继承客户端默认请求头、凭证或请求预处理器。
+    /// - Returns: 可暂停、恢复和取消的下载结果。
+    func download(_ url: URL, fileName: String? = nil, destination: URL? = nil,
+                  headers: [HTTPHeader] = [], validateJSON: Bool = false) -> CryoDownloadResult {
+        download(.init(path: url.absoluteString, useBaseURL: false, method: .get), headers: headers,
+                 fileName: fileName, destination: destination, validateJSON: validateJSON)
+    }
+
+    /// 下载 GET 接口。仅接受自动或查询编码，不覆盖已有文件。
+    /// - Parameters:
+    ///   - endpoint: 文件接口，须指定 .get。
+    ///   - parameters: 追加到现有 URL 的查询参数。
+    ///   - headers: 接口级请求头，优先于默认值。
+    ///   - fileName: 缓存目录中的单个文件名，默认使用路径最后一段。
+    ///   - destination: 完整本地目标 URL，不能与 fileName 同时使用。
+    ///   - validateJSON: 仅在服务约定 JSON 表示业务结果时启用，对 JSON 响应执行业务校验。
+    /// - Returns: 下载结果。默认存入 Caches/CryoRequest，系统可回收。
+    func download(_ endpoint: CryoEndpoint, parameters: CryoParameters? = nil, headers: [HTTPHeader] = [],
+                  fileName: String? = nil, destination: URL? = nil, validateJSON: Bool = false) -> CryoDownloadResult {
+        CryoDownloadResult(endpoint, config: getConfiguration(), parameters: parameters, headers: headers,
+                           fileName: fileName, destination: destination, validateJSON: validateJSON)
+    }
+}
+
+/// 在 Alamofire 的串行队列上管理暂停，避免对尚未首次启动的 URLSessionTask 重复挂起。
+final class TransferControl: Sendable {
+    private let request: Request
+    /// 重试换任务时保留暂停意图。所有请求操作仍在 underlyingQueue 排序。
+    private let paused = OSAllocatedUnfairLock(initialState: false)
+
+    init(_ request: Request) {
+        self.request = request
+        request.onURLSessionTaskCreation(on: request.underlyingQueue) { [weak self] _ in
+            guard let self, self.paused.withLock({ $0 }) else { return }
+            self.request.suspend()
+        }
+    }
+
+    /// 任务还未创建时只记录意图，已经启动则立即挂起。
+    func pause() {
+        request.underlyingQueue.async { [self] in
+            paused.withLock { $0 = true }
+            if request.task?.state == .running { request.suspend() }
+        }
+    }
+
+    /// 清除尚未执行的暂停，已挂起时恢复一次。
+    func resume() {
+        request.underlyingQueue.async { [self] in
+            paused.withLock { $0 = false }
+            if request.isSuspended { request.resume() }
+        }
+    }
+}

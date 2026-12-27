@@ -1,3 +1,4 @@
+import os
 import Foundation
 import Observation
 import SwiftyJSON
@@ -58,6 +59,8 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
     @ObservationIgnored private var token: String?
     /// 同一会话可能同时绑定多个客户端。只记录已成功通知的旧版本。
     @ObservationIgnored fileprivate var notifiedRevision: UUID?
+    /// 已确认失效但可能由静默订阅先清理的会话，下一次登录后立即失效。
+    @ObservationIgnored fileprivate var invalidatedRevision: UUID?
     @ObservationIgnored private var pendingRefresh: Task<String?, Never>?
     @ObservationIgnored private var refreshID: UUID?
     /// 临时网络或写入错误不能视为服务端明确拒绝刷新。
@@ -147,6 +150,7 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
         refreshID = nil
         refreshUnavailable = false
         token = value
+        invalidatedRevision = nil
         flightScope.rotate()
         revision = UUID()
         state = value == nil ? .unauthenticated : .authenticated
@@ -241,11 +245,11 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
 }
 
 /// 仅对显式绑定 CryoSession 的客户端启用失效规则。HTTP 失败在重试决策后处理。
+/// 继承默认拦截器的并发声明。会话由主执行器管理，规则与通知闭包在初始化后固定。
 final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
-    // 每个请求有独立的 SessionInterceptor。只在实际清理成功后标记退出。
-    private let logLock = NSLock()
-    private var invalidated = false
-    var didInvalidate: Bool { logLock.withLock { invalidated } }
+    /// 仅实际清理成功后设置，日志可能在后台同步读取。
+    private let invalidated = OSAllocatedUnfairLock(initialState: false)
+    var didInvalidate: Bool { invalidated.withLock { $0 } }
     let session: CryoSession
     let businessCodes: Set<Int>
     let statusCodes: Set<Int>
@@ -284,11 +288,19 @@ final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     func expire(_ failure: CryoFailure, authorization: String?) -> Bool {
         guard matches(failure), let revision = failure.authenticationRevision, let authorization else { return false }
         if revision == session.notifiedRevision { return onExpired != nil }
+        // 静默订阅可清理失效会话，但不能消耗其他读取者的专属提示。
+        if revision == session.invalidatedRevision, !session.isLoggedIn, let onExpired {
+            session.notifiedRevision = revision
+            onExpired(failure)
+            return true
+        }
         guard revision == session.revision, let token = session.currentCredential,
               authorization == "Bearer " + token,
               !(failure.statusCode == 401 && session.refreshUnavailable),
               (try? session.invalidate(ifCurrent: revision)) == true else { return false }
-        logLock.withLock { invalidated = true }
+        guard !session.isLoggedIn else { return false }
+        session.invalidatedRevision = revision
+        invalidated.withLock { $0 = true }
         guard let onExpired else { return false }
         session.notifiedRevision = revision
         onExpired(failure)

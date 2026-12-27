@@ -6,7 +6,8 @@ import Alamofire
 
 /// `CryoResult` 封装了 Alamofire 的数据请求处理功能，支持同步与异步响应回调、模型解码、拦截器集成等能力。
 ///
-/// 常用于链式响应处理，支持 JSON、模型、模型数组等多种格式，便于统一管理请求响应逻辑。
+/// 后台独立解析每次读取，模型和自定义转换结果须遵循 Sendable。
+/// 成功、失败和进度回调在主执行器上执行。异步读取将新解析的 JSON 所有权交给调用方。
 ///
 /// ### 使用示例
 /// ```swift
@@ -16,55 +17,72 @@ import Alamofire
 ///     .model(User.self) { user in ... }
 /// ```
 public struct CryoResult: Sendable {
-    /// 底层请求。直接调用 request.cancel() 会取消所有共享者，请优先使用当前结果的 cancel()。
-    public let request: DataRequest
+    /// 当前调用的异步准备和取消状态。
+    let handle: RequestHandle
+    /// 同一结果的并发读取者共享取消计数。
     let consumers = RequestConsumers()
-    let ticket: FlightTicket?
-    private let rejection: CryoFailure?
+    /// 保持自定义 Session 存活到结果交付。
+    private let session: Session
+    /// 端点已覆盖的日志配置。
+    private let logging: CryoLogConfiguration
+    /// 包含异步准备耗时的起点。
+    private let started = ProcessInfo.processInfo.systemUptime
+    /// 当前读取采用的响应规则。
+    let interceptor: CryoRequestIntercepting?
+    /// 当前调用的处理器标识，静默时为空。
+    private let handlerID: UUID?
+    /// 尚未加入传输前的认证上下文。
+    private let initialContext: RequestAuthenticationContext?
+    /// 共享时从实际发送的传输获取刷新结果。
+    var authenticationContext: RequestAuthenticationContext? { handle.transfer?.context ?? initialContext }
 
-    /// 取消本次调用的读取。共享时仅当最后一位调用者取消才停止底层请求。
-    public func cancel() {
-        if let ticket { ticket.cancel() } else { request.cancel() }
+    /// 取得准备完成后的真实 Alamofire 请求。共享时直接操作它会影响其他订阅者。
+    /// - Returns: 实际发送的请求，包括上传请求。
+    /// - Throws: 准备失败、重复拒绝或取消时没有可用请求。
+    public func underlyingRequest() async throws -> DataRequest {
+        try await awaitResponse { continuation in
+            handle.ready { result in
+                switch result {
+                case .success(let binding): continuation.yield(binding.transfer.request)
+                case .failure(let error): continuation.finish(throwing: error)
+                }
+            }
+        }
     }
 
-    private let session: Session
-    private let logging: CryoLogConfiguration
-    private let started = ProcessInfo.processInfo.systemUptime
-    /// 请求拦截器 (可选)
-    let interceptor: CryoRequestIntercepting?
-    /// 请求首次适配时的认证会话上下文。
-    let authenticationContext: RequestAuthenticationContext?
+    /// 取消本次调用的读取。共享时仅最后一位取消会停止底层请求。
+    public func cancel() { handle.cancel() }
 
-    /// 初始化
-    /// - Parameters:
-    ///   - request: 数据请求对象
-    ///   - interceptor: 拦截器
-    ///   - authenticationContext: 可选认证会话上下文。
-    init(
-        request: DataRequest,
-        session: Session = .default, logging: CryoLogConfiguration = .init(),
-        interceptor: CryoRequestIntercepting? = nil,
-        authenticationContext: RequestAuthenticationContext? = nil,
-        ticket: FlightTicket? = nil, rejection: CryoFailure? = nil
-    ){
-        self.ticket = ticket
-        self.rejection = rejection
-        self.request = request
+    /// 包装已经创建的底层请求，用于文件上传和独立传输。
+    init(request: DataRequest, session: Session = .default, logging: CryoLogConfiguration = .init(),
+         interceptor: CryoRequestIntercepting? = nil, authenticationContext: RequestAuthenticationContext? = nil,
+         handlerID: UUID? = UUID()) {
+        self.init(handle: RequestHandle(RequestBinding(request, authenticationContext)), session: session,
+                  logging: logging, interceptor: interceptor, authenticationContext: authenticationContext,
+                  handlerID: handlerID)
+    }
+
+    /// 同步创建结果，允许在分配真实请求前立即订阅和取消。
+    init(handle: RequestHandle, session: Session, logging: CryoLogConfiguration,
+         interceptor: CryoRequestIntercepting?, authenticationContext: RequestAuthenticationContext?, handlerID: UUID?) {
+        self.handle = handle
         self.session = session
         self.logging = logging
         self.interceptor = interceptor
-        self.authenticationContext = authenticationContext
+        initialContext = authenticationContext
+        self.handlerID = handlerID
     }
 
-    /// 每个读取操作以最终解析结果记一条日志。展示原始响应，避免丢失包装层中的字段名。
+    /// 同一传输仅记录一份完整日志。展示原始响应，避免丢失包装层中的字段名。
     func logResult(_ failure: CryoFailure? = nil, model: Any.Type? = nil, path: String? = nil) {
         #if DEBUG
-        guard logging.level != .off else { return }
+        guard logging.level != .off, let transfer = handle.transfer else { return }
+        let request = transfer.request
         let bound = interceptor as? SessionInterceptor
         logging.write(request, started: started, data: request.data, failure: failure,
                       model: model.map { String(describing: $0) }, path: path,
                       expired: bound?.didInvalidate == true && failure.map { bound?.matches($0) == true } == true,
-                      refreshed: authenticationContext?.didRefresh == true)
+                      refreshed: authenticationContext?.didRefresh == true, transfer: transfer)
         #endif
     }
 }
@@ -76,9 +94,12 @@ extension CryoResult {
     /// - Parameter progress: 进度闭包（0~1）
     /// - Returns: self
     @discardableResult
-    public func progress(_ progress: @escaping (Double) -> Void) -> Self {
-        request.uploadProgress { uploadProgress in
-            progress(uploadProgress.fractionCompleted)
+    public func progress(_ progress: @escaping @MainActor @Sendable (Double) -> Void) -> Self {
+        handle.ready { result in
+            guard case .success(let binding) = result else { return }
+            binding.transfer.request.uploadProgress(queue: .main) { value in
+                MainActor.assumeIsolated { progress(value.fractionCompleted) }
+            }
         }
         return self
     }
@@ -112,10 +133,10 @@ extension CryoResult {
     /// - Returns: self
     @discardableResult
     public func rawData(
-        success: @escaping (Data) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (Data) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> Self {
-        readRaw({ $0 }, success: success, failed: failed)
+        readRaw({ $0 }, success: .callback(success), failed: failed)
         return self
     }
 
@@ -126,10 +147,10 @@ extension CryoResult {
     /// - Returns: self
     @discardableResult
     public func rawJSON(
-        success: @escaping (JSON) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (JSON) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> Self {
-        readRaw({ try JSON(data: $0) }, success: success, failed: failed)
+        readRaw({ try JSON(data: $0) }, success: .callback(success), failed: failed)
         return self
     }
 
@@ -140,12 +161,12 @@ extension CryoResult {
     ///   - failed: 失败回调
     /// - Returns: self
     @discardableResult
-    public func rawModel<T: Decodable>(
+    public func rawModel<T: Decodable & Sendable>(
         _ type: T.Type,
-        success: @escaping (T) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> Self {
-        readRaw({ try JSONDecoder().decode(T.self, from: $0) }, success: success, failed: failed)
+        readRaw({ try JSONDecoder().decode(T.self, from: $0) }, success: .callback(success), failed: failed)
         return self
     }
 
@@ -156,12 +177,12 @@ extension CryoResult {
     ///   - failed: 失败回调
     /// - Returns: self
     @discardableResult
-    public func rawModels<T: Decodable>(
+    public func rawModels<T: Decodable & Sendable>(
         _ type: T.Type,
-        success: @escaping ([T]) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable ([T]) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> Self {
-        readRaw({ try JSONDecoder().decode([T].self, from: $0) }, success: success, failed: failed)
+        readRaw({ try JSONDecoder().decode([T].self, from: $0) }, success: .callback(success), failed: failed)
         return self
     }
 }
@@ -181,124 +202,134 @@ extension CryoResult {
     ///   - request: 发生失败的 URL 请求。
     ///   - model: 解码目标类型。
     ///   - path: 从业务数据选择节点的路径。
-    ///   - localFailure: 当前请求的可选局部失败回调。
-    func emitFailure(
-        _ failure: CryoFailure,
-        request: URLRequest?,
-        model: Any.Type? = nil, path: String? = nil,
-        localFailure: @escaping (CryoFailure) -> Void
-    ) {
-        let enrichedFailure = failure.attachingAuthenticationRevision(
-            authenticationContext?.revision
-        )
-        if let bound = interceptor as? SessionInterceptor, enrichedFailure.kind == .business {
-            bound.handleFailure(enrichedFailure, request: request) { self.logResult(enrichedFailure) }
+    ///   - consumed: 登录失效已经专门通知时跳过普通公共错误。
+    ///   - localFailure: 每次读取都单独交付，公共通知按传输和处理器去重。
+    @MainActor
+    func emitFailure(_ failure: CryoFailure, request: URLRequest?, model: Any.Type? = nil,
+                             path: String? = nil, consumed: Bool = false,
+                             localFailure: @escaping @MainActor @Sendable (CryoFailure) -> Void) {
+        let error = failure.attachingAuthenticationRevision(authenticationContext?.revision)
+        let notify = !consumed && (handle.transfer?.shouldNotify(handlerID, error) ?? handle.claimPreparationFailure())
+        if (notify || handlerID == nil), let bound = interceptor as? SessionInterceptor, error.kind == .business {
+            bound.handleFailure(error, request: request) { self.logResult(error) }
         } else {
-            (interceptor as? CryoFailureHandling)?.handleFailure(enrichedFailure, request: request)
-            logResult(enrichedFailure, model: model, path: path)
+            if notify { (interceptor as? CryoFailureHandling)?.handleFailure(error, request: request) }
+            logResult(error, model: model, path: path)
         }
-        localFailure(enrichedFailure)
+        localFailure(error)
     }
 
-    /// 复用适配器已解析的最终 HTTP 失败，避免重复执行错误提取闭包。
-    func emitRecordedHTTPFailure(_ response: AFDataResponse<Data?>, localFailure: (CryoFailure) -> Void) -> Bool {
-        guard let recorded = authenticationContext?.recordedHTTPFailure(status: response.response?.statusCode),
-              response.error?.isExplicitlyCancelledError != true else { return false }
-        if !recorded.consumed {
-            (interceptor as? CryoFailureHandling)?.handleFailure(recorded.failure, request: response.request)
-        }
-        logResult(recorded.failure)
-        localFailure(recorded.failure)
-        return true
-    }
-
-    /// 统一执行拦截器响应、数据转换和失败分发。
-    /// - Parameters:
-    ///   - path: 解码路径，便于定位数组中的错误字段。
-    ///   - completeData: 是否使用拦截器的完整响应体处理方式。
-    ///   - transform: 将拦截器返回的 `Data` 转换为目标类型。
-    ///   - transformErrorMessage: 为转换错误生成对外文案。
-    ///   - success: 转换成功回调。
-    ///   - failure: 当前请求的可选局部失败回调。
-    func handleInterceptedResponse<T>(
-        completeData: Bool,
-        path: String? = nil,
-        transform: @escaping (Data) throws -> T,
-        transformErrorMessage: @escaping (Error) -> String,
-        success: @escaping (T) -> Void,
-        failure: @escaping (CryoFailure) -> Void
-    ) {
+    /// 在准备完成后注册读取，取消和正常响应只能有一方交付。
+    private func subscribe(raw: Bool = false, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void,
+                           receive: @escaping @Sendable (DataRequest, UUID) -> Void) {
         consumers.retainCallback()
-        let listener = ticket?.observe { failure(CryoFailure(kind: .cancelled, message: "请求已取消")) }
-        request.response { response in
-            if let listener, self.ticket?.finish(listener) != true { return }
-            if let error = self.rejection {
-                self.emitFailure(error, request: nil, localFailure: failure)
-                return
+        let id = handle.observe {
+            if !raw, let transfer = self.handle.transfer, !transfer.coordinated {
+                self.emitFailure(RequestHandle.cancelled, request: transfer.request.request, localFailure: failure)
+            } else {
+                failure(RequestHandle.cancelled)
             }
-            if self.emitRecordedHTTPFailure(response, localFailure: failure) { return }
-            let originalData = response.data
-            let urlRequest = response.request ?? self.request.request
-
-            guard let interceptor = self.interceptor else {
-                let missingFailure = CryoFailure(
-                    kind: .interceptorMissing,
-                    message: self.interceptorRequiredMessage,
-                    statusCode: response.response?.statusCode,
-                    responseData: originalData
-                )
-                self.emitFailure(missingFailure, request: urlRequest, model: T.self, path: path, localFailure: failure)
-                return
-            }
-
-            let result = completeData
-                ? interceptor.interceptResponseWithCompleteData(response)
-                : interceptor.interceptResponse(response)
-
+        }
+        handle.ready { result in
             switch result {
-            case .success(let data):
-                do {
-                    let value = try transform(data)
-                    self.logResult()
-                    success(value)
-                } catch {
-                    let errorMessage = transformErrorMessage(error)
-                    let decodingFailure = CryoFailure(
-                        kind: .decoding,
-                        message: errorMessage,
-                        statusCode: response.response?.statusCode,
-                        responseData: data,
-                        underlyingError: error
-                    )
-                    self.emitFailure(decodingFailure, request: urlRequest, model: T.self, path: path, localFailure: failure)
-                }
+            case .success(let binding): receive(binding.transfer.request, id)
             case .failure(let error):
-                let standardizedFailure = CryoFailure.wrapping(
-                    error,
-                    response: response.response,
-                    responseData: originalData
-                )
-                self.emitFailure(standardizedFailure, request: urlRequest, model: T.self, path: path, localFailure: failure)
+                DispatchQueue.main.async {
+                    guard self.handle.finish(id) else { return }
+                    if raw { failure(error) }
+                    else { self.emitFailure(error, request: nil, localFailure: failure) }
+                }
             }
         }
     }
 
-    /// 拦截器响应完整数据并解码模型，失败时返回统一失败信息。
-    /// - Parameters:
-    ///   - type: 完整响应体对应的目标模型类型。
-    ///   - success: 模型解码成功回调。
-    ///   - failure: 当前请求的可选统一失败回调。静默模式也会收到。
+    /// 每个订阅独立解析，成功值只能交给一个接收方。
+    enum Delivery<T>: Sendable {
+        /// 在主执行器调用页面提供的闭包。
+        case callback(@MainActor @Sendable (T) -> Void)
+        /// 将新解析的值直接转移到等待中的任务。
+        case waiter(ResponseWaiter<T>)
+    }
+
+    /// 回调在主执行器交付前仍可取消。异步读取不需要等待主队列。
+    private func deliver<T>(_ value: sending T, id: UUID, to delivery: Delivery<T>) {
+        switch delivery {
+        case .callback(let callback):
+            DispatchQueue.main.async {
+                guard self.handle.finish(id) else { return }
+                self.logResult()
+                callback(value)
+            }
+        case .waiter(let waiter):
+            guard handle.finish(id) else { return }
+            logResult()
+            waiter.yield(value)
+        }
+    }
+
+    /// 后台校验并转换响应，将 UI 回调和失败通知交给主队列。
+    func handleInterceptedResponse<T>(
+        completeData: Bool, path: String? = nil,
+        transform: @escaping @Sendable (Data) throws -> sending T,
+        transformErrorMessage: @escaping @Sendable (Error) -> String,
+        success: Delivery<T>, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void
+    ) {
+        subscribe(failure: failure) { request, id in
+            request.response(queue: .global(qos: .userInitiated)) { response in
+                let recorded = self.authenticationContext?.recordedHTTPFailure(status: response.response?.statusCode)
+                let error: CryoFailure
+                if let recorded, response.error?.isExplicitlyCancelledError != true,
+                   self.initialContext === self.authenticationContext {
+                    error = recorded.failure
+                } else if let interceptor = self.interceptor {
+                    let validated = completeData ? interceptor.interceptResponseWithCompleteData(response)
+                                                 : interceptor.interceptResponse(response)
+                    switch validated {
+                    case .failure(let cause):
+                        error = .wrapping(cause, response: response.response, responseData: response.data)
+                    case .success(let data):
+                        do {
+                            let value = try transform(data)
+                            self.deliver(value, id: id, to: success)
+                            return
+                        } catch let cause {
+                            error = CryoFailure(kind: .decoding, message: transformErrorMessage(cause),
+                                                statusCode: response.response?.statusCode, responseData: data,
+                                                underlyingError: cause)
+                        }
+                    }
+                } else {
+                    error = CryoFailure(kind: .interceptorMissing, message: self.interceptorRequiredMessage,
+                                        statusCode: response.response?.statusCode, responseData: response.data)
+                }
+                DispatchQueue.main.async {
+                    guard self.handle.finish(id) else { return }
+                    var consumed = recorded?.consumed == true
+                    // 共享者可能有独立的 HTTP 失效判断，不能照搬首个订阅者的通知决定。
+                    if recorded != nil, self.initialContext !== self.authenticationContext,
+                       let bound = self.interceptor as? SessionInterceptor {
+                        let failure = error.attachingAuthenticationRevision(self.authenticationContext?.revision)
+                        consumed = bound.expire(failure, authorization: response.request?.value(forHTTPHeaderField: "Authorization"))
+                    }
+                    self.emitFailure(error, request: response.request, model: T.self, path: path,
+                                     consumed: consumed, localFailure: failure)
+                }
+            }
+        }
+    }
+
+    /// 业务校验通过后解码完整响应，结果回调在主执行器执行。
     @discardableResult
-    public func fullModel<T: Decodable>(
+    public func fullModel<T: Decodable & Sendable>(
         _ type: T.Type,
-        success: @escaping (T) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }
     ) -> Self {
         handleInterceptedResponse(
             completeData: true,
             transform: { try JSONDecoder().decode(T.self, from: $0) },
             transformErrorMessage: { "DataToModel失败: \($0.localizedDescription)" },
-            success: success,
+            success: .callback(success),
             failure: failure
         )
         return self
@@ -310,14 +341,14 @@ extension CryoResult {
     ///   - failure: 当前请求的可选统一失败回调。静默模式也会收到。
     @discardableResult
     public func fullJSON(
-        success: @escaping (JSON) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (JSON) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }
     ) -> Self {
         handleInterceptedResponse(
             completeData: true,
             transform: { try JSON(data: $0) },
             transformErrorMessage: { "JSON解析失败: \($0.localizedDescription)" },
-            success: success,
+            success: .callback(success),
             failure: failure
         )
         return self
@@ -329,30 +360,31 @@ extension CryoResult {
 
 extension CryoResult {
     /// HTTP 校验完成后执行原文转换。转换失败只走原文错误回调。
-    func readRaw<T>(_ transform: @escaping (Data) throws -> T, success: @escaping (T) -> Void,
-                    failed: @escaping (CryoError) -> Void) {
-        consumers.retainCallback()
-        let listener = ticket?.observe { failed(CryoFailure(kind: .cancelled, message: "请求已取消")) }
-        request.responseData { response in
-            if let listener, self.ticket?.finish(listener) != true { return }
-            if let error = self.rejection { failed(error); return }
-            do {
-                let value = try transform(response.result.get())
-                self.logResult()
-                success(value)
-            } catch {
-                let failure = CryoFailure.wrapping(error, response: response.response, responseData: response.data,
-                                                  preferredKind: response.error == nil ? .decoding : nil)
-                self.logResult(failure, model: T.self)
-                failed((error as? CryoError) ?? GenericCryoError(error))
+    /// 原始响应只做指定转换，不触发业务失败通知。
+    func readRaw<T>(_ transform: @escaping @Sendable (Data) throws -> sending T, success: Delivery<T>,
+                    failed: @escaping @MainActor @Sendable (CryoError) -> Void) {
+        subscribe(raw: true, failure: failed) { request, id in
+            request.responseData(queue: .global(qos: .userInitiated)) { response in
+                do {
+                    let value = try transform(response.result.get())
+                    self.deliver(value, id: id, to: success)
+                } catch {
+                    DispatchQueue.main.async {
+                        guard self.handle.finish(id) else { return }
+                        let failure = CryoFailure.wrapping(error, response: response.response, responseData: response.data,
+                                                          preferredKind: response.error == nil ? .decoding : nil)
+                        self.logResult(failure, model: T.self)
+                        failed((error as? CryoError) ?? GenericCryoError(error))
+                    }
+                }
             }
         }
     }
 
-    /// 复用回调版的转换逻辑和日志时机。
-    func readRawAsync<T>(_ transform: @escaping (Data) throws -> T) async throws -> T {
+    /// 使用与回调一致的后台原文解析路径，取消只影响当前读取。
+    func readRawAsync<T>(_ transform: @escaping @Sendable (Data) throws -> sending T) async throws -> sending T {
         try await awaitResponse { continuation in
-            readRaw(transform, success: { continuation.yield($0) }, failed: { continuation.finish(throwing: $0) })
+            readRaw(transform, success: .waiter(continuation), failed: { continuation.finish(throwing: $0) })
         }
     }
 }
@@ -364,17 +396,17 @@ extension CryoResult {
     }
 
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
-    public func rawJSON() async throws -> JSON {
+    public func rawJSON() async throws -> sending JSON {
         try await readRawAsync { try JSON(data: $0) }
     }
 
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
-    public func rawModel<T: Decodable>(_ type: T.Type) async throws -> T {
+    public func rawModel<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
         try await readRawAsync { try JSONDecoder().decode(T.self, from: $0) }
     }
 
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
-    public func rawModels<T: Decodable>(_ type: T.Type) async throws -> [T] {
+    public func rawModels<T: Decodable & Sendable>(_ type: T.Type) async throws -> [T] {
         try await readRawAsync { try JSONDecoder().decode([T].self, from: $0) }
     }
 }
@@ -385,7 +417,7 @@ extension CryoResult {
     /// 异步拦截器获取完整数据模型
     /// - Parameter type: 模型类型(Decodable)
     /// - Returns: 解码后的模型
-    public func fullModel<T: Decodable>(_ type: T.Type) async throws -> T {
+    public func fullModel<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
         return try await awaitResponse { continuation in
             fullModel(type, success: { model in
                 continuation.yield(model)
@@ -398,13 +430,11 @@ extension CryoResult {
     /// 异步拦截器获取完整 SwiftyJSON
     /// 
     /// - Returns: JSON
-    public func fullJSON() async throws -> JSON {
+    public func fullJSON() async throws -> sending JSON {
         return try await awaitResponse { continuation in
-            fullJSON(success: { json in
-                continuation.yield(json)
-            }, failure: { failure in
-                continuation.finish(throwing: failure)
-            })
+            handleInterceptedResponse(completeData: true, transform: { try JSON(data: $0) },
+                transformErrorMessage: { "JSON解析失败: \($0.localizedDescription)" },
+                success: .waiter(continuation), failure: { continuation.finish(throwing: $0) })
         }
     }
 

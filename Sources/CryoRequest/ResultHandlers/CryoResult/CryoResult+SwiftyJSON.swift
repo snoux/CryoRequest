@@ -2,11 +2,11 @@ import Foundation
 import SwiftyJSON
 import Alamofire
 
-// MARK: - SwiftyJSON 模型转换扩展（同步回调）
+// MARK: - SwiftyJSON 模型转换扩展（主队列回调）
 
 /// CryoResult + SwiftyJSON模型转换扩展
 ///
-/// 提供基于 SwiftyJSON 的模型与模型数组的同步回调方式（支持可选 keyPath 与自定义解析）
+/// 提供基于 SwiftyJSON 的模型与模型数组的主队列回调方式（支持可选 keyPath 与自定义解析）
 ///
 /// ### 使用示例
 /// ```swift
@@ -25,15 +25,15 @@ public extension CryoResult {
     ///   - failed: 失败回调，返回 CryoError
     /// - Returns: CryoResult
     @discardableResult
-    func rawJSONModel<T: CryoJSONParseable>(
+    func rawJSONModel<T: CryoJSONParseable & Sendable>(
         _ type: T.Type,
         keyPath: String? = nil,
-        success: @escaping (T) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> CryoResult {
         readRaw({ bytes in
             let json = try JSON(data: bytes)
-            if let model = json.toModel(type, keyPath: keyPath) {
+            if let model = json.toModel(T.self, keyPath: keyPath) {
                 return model
             } else {
                 let error = AFError.responseSerializationFailed(
@@ -47,22 +47,22 @@ public extension CryoResult {
                 )
                 throw error
             }
-        }, success: success, failed: failed)
+        }, success: .callback(success), failed: failed)
         return self
     }
 
     /// 响应为 SwiftyJSON 对象，并使用自定义闭包解析为模型
     ///
     /// - Parameters:
-    ///   - parser: 自定义解析闭包
+    ///   - parser: 后台执行的线程安全解析闭包
     ///   - success: 成功回调，返回模型
     ///   - failed: 失败回调，返回 CryoError
     /// - Returns: CryoResult
     @discardableResult
-    func rawJSONModel<T>(
-        parser: @escaping (JSON) -> T?,
-        success: @escaping (T) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+    func rawJSONModel<T: Sendable>(
+        parser: @escaping @Sendable (JSON) -> T?,
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> CryoResult {
         readRaw({ bytes in
             let json = try JSON(data: bytes)
@@ -80,7 +80,7 @@ public extension CryoResult {
                 )
                 throw error
             }
-        }, success: success, failed: failed)
+        }, success: .callback(success), failed: failed)
         return self
     }
 
@@ -93,18 +93,13 @@ public extension CryoResult {
     ///   - failed: 失败回调
     /// - Returns: CryoResult
     @discardableResult
-    func rawJSONModels<T: CryoJSONParseable>(
+    func rawJSONModels<T: CryoJSONParseable & Sendable>(
         _ type: T.Type,
         keyPath: String? = nil,
-        success: @escaping ([T]) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable ([T]) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> CryoResult {
-        rawJSON { json in
-            let modelArray = json.toModelArray(type, keyPath: keyPath)
-            success(modelArray)
-        } failed: { error in
-            failed(error)
-        }
+        readRaw({ try JSON(data: $0).toModelArray(T.self, keyPath: keyPath) }, success: .callback(success), failed: failed)
         return self
     }
 
@@ -112,28 +107,23 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - parser: 自定义解析闭包
+    ///   - parser: 后台执行的线程安全解析闭包
     ///   - success: 成功回调
     ///   - failed: 失败回调
     /// - Returns: CryoResult
     @discardableResult
-    func rawJSONModels<T>(
+    func rawJSONModels<T: Sendable>(
         keyPath: String? = nil,
-        parser: @escaping (JSON) -> T?,
-        success: @escaping ([T]) -> Void,
-        failed: @escaping (CryoError) -> Void = { _ in }
+        parser: @escaping @Sendable (JSON) -> T?,
+        success: @escaping @MainActor @Sendable ([T]) -> Void,
+        failed: @escaping @MainActor @Sendable (CryoError) -> Void = { _ in }
     ) -> CryoResult {
-        rawJSON { json in
-            let modelArray = json.toModelArray(keyPath: keyPath, parser: parser)
-            success(modelArray)
-        } failed: { error in
-            failed(error)
-        }
+        readRaw({ try JSON(data: $0).toModelArray(keyPath: keyPath, parser: parser) }, success: .callback(success), failed: failed)
         return self
     }
 }
 
-// MARK: - SwiftyJSON 拦截器模型转换扩展（同步回调）
+// MARK: - SwiftyJSON 拦截器模型转换扩展（主队列回调）
 
 /// CryoResult + SwiftyJSON拦截器模型转换扩展
 ///
@@ -154,15 +144,16 @@ public extension CryoResult {
     ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
     /// - Returns: 当前 `CryoResult`，可继续链式调用。
     @discardableResult
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModel<T: CryoJSONParseable & Sendable>(
         _ type: T.Type,
         keyPath: String? = nil,
-        success: @escaping (T) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }
     ) -> CryoResult {
         interceptJSONValue(
             transform: { json in
-                guard let model = json.toModel(type, keyPath: keyPath) else {
+                guard let model = json.toModel(T.self, keyPath: keyPath) else {
                     throw NSError(
                         domain: "JSONModelError",
                         code: -1,
@@ -184,10 +175,11 @@ public extension CryoResult {
     ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
     /// - Returns: 当前 `CryoResult`，可继续链式调用。
     @discardableResult
-    func jsonModel<T>(
-        parser: @escaping (JSON) -> T?,
-        success: @escaping (T) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
+    func jsonModel<T: Sendable>(
+        parser: @escaping @Sendable (JSON) -> T?,
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }
     ) -> CryoResult {
         interceptJSONValue(
             transform: { json in
@@ -214,14 +206,15 @@ public extension CryoResult {
     ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
     /// - Returns: 当前 `CryoResult`，可继续链式调用。
     @discardableResult
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModels<T: CryoJSONParseable & Sendable>(
         _ type: T.Type,
         keyPath: String? = nil,
-        success: @escaping ([T]) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
+        success: @escaping @MainActor @Sendable ([T]) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }
     ) -> CryoResult {
         interceptJSONValue(
-            transform: { $0.toModelArray(type, keyPath: keyPath) },
+            transform: { $0.toModelArray(T.self, keyPath: keyPath) },
             success: success,
             failure: failure
         )
@@ -236,11 +229,12 @@ public extension CryoResult {
     ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
     /// - Returns: 当前 `CryoResult`，可继续链式调用。
     @discardableResult
-    func jsonModels<T>(
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
+    func jsonModels<T: Sendable>(
         keyPath: String? = nil,
-        parser: @escaping (JSON) -> T?,
-        success: @escaping ([T]) -> Void,
-        failure: @escaping (CryoFailure) -> Void = { _ in }
+        parser: @escaping @Sendable (JSON) -> T?,
+        success: @escaping @MainActor @Sendable ([T]) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }
     ) -> CryoResult {
         interceptJSONValue(
             transform: { $0.toModelArray(keyPath: keyPath, parser: parser) },
@@ -250,14 +244,14 @@ public extension CryoResult {
     }
 
     /// 执行拦截后的 SwiftyJSON 转换，并将所有失败统一为 `CryoFailure`。
-    private func interceptJSONValue<T>(
-        transform: @escaping (JSON) throws -> T,
-        success: @escaping (T) -> Void,
-        failure: @escaping (CryoFailure) -> Void
+    private func interceptJSONValue<T: Sendable>(
+        transform: @escaping @Sendable (JSON) throws -> T,
+        success: @escaping @MainActor @Sendable (T) -> Void,
+        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void
     ) -> CryoResult {
         handleInterceptedResponse(completeData: false, transform: {
             try transform(JSON(data: $0))
-        }, transformErrorMessage: { $0.localizedDescription }, success: success, failure: failure)
+        }, transformErrorMessage: { $0.localizedDescription }, success: .callback(success), failure: failure)
         return self
     }
 }
@@ -282,7 +276,7 @@ public extension CryoResult {
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Throws: 转换失败时抛出异常
     /// - Returns: 解码后的模型
-    func rawJSONModel<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
+    func rawJSONModel<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await awaitResponse { continuation in
             _ = rawJSONModel(type, keyPath: keyPath, success: { continuation.yield($0) },
                              failed: { continuation.finish(throwing: $0) })
@@ -292,10 +286,10 @@ public extension CryoResult {
     /// await 方式，SwiftyJSON -> 单模型，支持自定义闭包
     ///
     /// - Parameters:
-    ///   - parser: 自定义解析闭包
+    ///   - parser: 后台执行的线程安全解析闭包
     /// - Throws: 转换失败时抛出异常
     /// - Returns: 解码后的模型
-    func rawJSONModel<T>(parser: @escaping (JSON) -> T?) async throws -> T {
+    func rawJSONModel<T: Sendable>(parser: @escaping @Sendable (JSON) -> T?) async throws -> T {
         try await awaitResponse { continuation in
             _ = rawJSONModel(parser: parser, success: { continuation.yield($0) },
                              failed: { continuation.finish(throwing: $0) })
@@ -308,20 +302,18 @@ public extension CryoResult {
     ///   - type: 模型类型
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Returns: 模型数组
-    func rawJSONModels<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
-        let json = try await rawJSON()
-        return json.toModelArray(type, keyPath: keyPath)
+    func rawJSONModels<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
+        try await readRawAsync { try JSON(data: $0).toModelArray(T.self, keyPath: keyPath) }
     }
 
     /// await 方式，SwiftyJSON -> 模型数组，支持自定义闭包
     ///
     /// - Parameters:
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - parser: 自定义解析闭包
+    ///   - parser: 后台执行的线程安全解析闭包
     /// - Returns: 模型数组
-    func rawJSONModels<T>(keyPath: String? = nil, parser: @escaping (JSON) -> T?) async throws -> [T] {
-        let json = try await rawJSON()
-        return json.toModelArray(keyPath: keyPath, parser: parser)
+    func rawJSONModels<T: Sendable>(keyPath: String? = nil, parser: @escaping @Sendable (JSON) -> T?) async throws -> [T] {
+        try await readRawAsync { try JSON(data: $0).toModelArray(keyPath: keyPath, parser: parser) }
     }
 
     /// await 方式，拦截器+SwiftyJSON -> 单模型
@@ -331,7 +323,8 @@ public extension CryoResult {
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型
-    func jsonModel<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
+    func jsonModel<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await awaitResponse { continuation in
             jsonModel(type, keyPath: keyPath) { model in
                 continuation.yield(model)
@@ -344,10 +337,11 @@ public extension CryoResult {
     /// await 方式，拦截器+SwiftyJSON+自定义闭包 -> 单模型
     ///
     /// - Parameters:
-    ///   - parser: 自定义解析闭包
+    ///   - parser: 后台执行的线程安全解析闭包
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型
-    func jsonModel<T>(parser: @escaping (JSON) -> T?) async throws -> T {
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
+    func jsonModel<T: Sendable>(parser: @escaping @Sendable (JSON) -> T?) async throws -> T {
         try await awaitResponse { continuation in
             jsonModel(parser: parser) { model in
                 continuation.yield(model)
@@ -364,7 +358,8 @@ public extension CryoResult {
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型数组
-    func jsonModels<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
+    func jsonModels<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await awaitResponse { continuation in
             jsonModels(type, keyPath: keyPath) { arr in
                 continuation.yield(arr)
@@ -378,10 +373,11 @@ public extension CryoResult {
     ///
     /// - Parameters:
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - parser: 自定义解析闭包
+    ///   - parser: 后台执行的线程安全解析闭包
     /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
     /// - Returns: 模型数组
-    func jsonModels<T>(keyPath: String? = nil, parser: @escaping (JSON) -> T?) async throws -> [T] {
+    @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
+    func jsonModels<T: Sendable>(keyPath: String? = nil, parser: @escaping @Sendable (JSON) -> T?) async throws -> [T] {
         try await awaitResponse { continuation in
             jsonModels(keyPath: keyPath, parser: parser) { arr in
                 continuation.yield(arr)

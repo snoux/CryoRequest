@@ -23,7 +23,9 @@ import Alamofire
 ///
 /// - SeeAlso: ``CryoParameterEncoding``
 public struct CryoEndpoint: Sendable {
-    /// api 接口路径（如 "/user/info"）
+    /// 相同端点的副本共享身份，用于识别无法逐值比较的自定义闭包。
+    let identity = UUID()
+    /// 接口路径，如 `/user/info`。
     var path: String
     
     /// 是否拼接 baseURL（true 时使用配置的基础 URL 拼接 path）

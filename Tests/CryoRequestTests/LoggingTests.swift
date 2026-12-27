@@ -1,13 +1,13 @@
 import Alamofire
 import Foundation
 import XCTest
+import os
 @testable import CryoRequest
 
-private final class LogSink: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [String] = []
-    var lines: [String] { lock.withLock { values } }
-    func append(_ line: String) { lock.withLock { values.append(line) } }
+private final class LogSink: Sendable {
+    private let values = OSAllocatedUnfairLock(initialState: [String]())
+    var lines: [String] { values.withLock { $0 } }
+    func append(_ line: String) { values.withLock { $0.append(line) } }
 }
 
 final class LoggingTests: XCTestCase {
@@ -97,7 +97,7 @@ final class LoggingTests: XCTestCase {
         }
         _ = try await net.request(.init(path: "/ok")).data()
         let cancelled = net.request(.init(path: "/wait"))
-        cancelled.request.cancel()
+        cancelled.cancel()
         _ = try? await cancelled.data()
         XCTAssertTrue(sink.lines.isEmpty)
         _ = try? await net.request(.init(path: "/business")).json()

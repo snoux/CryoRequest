@@ -16,7 +16,7 @@ final class DuplicateTests: XCTestCase {
         }
     }
 
-    func testCallbackCancellationIsLocalAndDeliveredOnce() async {
+    func testCallbackCancellationIsLocalAndDeliveredOnce() async throws {
         let net = client(.share)
         let endpoint = CryoEndpoint(path: "/wait")
         let a = net.request(endpoint)
@@ -29,30 +29,54 @@ final class DuplicateTests: XCTestCase {
         a.cancel()
         a.cancel()
         await fulfillment(of: [done], timeout: 2)
-        XCTAssertFalse(b.request.isCancelled)
+        let live = try await b.underlyingRequest()
+        XCTAssertFalse(live.isCancelled)
         b.cancel()
     }
 
-    func testConcurrentJoin() {
+    func testConcurrentJoin() async throws {
         let net = client(.share)
         let endpoint = CryoEndpoint(path: "/wait")
-        let lock = NSLock()
-        var results = [CryoResult]()
-        DispatchQueue.concurrentPerform(iterations: 24) { _ in
-            let result = net.request(endpoint)
-            lock.withLock { results.append(result) }
+        let results = await withTaskGroup(of: CryoResult.self) { group in
+            for _ in 0..<24 { group.addTask { net.request(endpoint) } }
+            var joined = [CryoResult]()
+            for await result in group { joined.append(result) }
+            return joined
         }
-        XCTAssertEqual(Set(results.map { $0.request.id }).count, 1)
+        var requests = [DataRequest]()
+        for result in results { requests.append(try await result.underlyingRequest()) }
+        XCTAssertEqual(Set(requests.map(\.id)).count, 1)
         results.forEach { $0.cancel() }
-        XCTAssertTrue(results[0].request.isCancelled)
+        XCTAssertTrue(requests[0].isCancelled)
     }
 
-    func testDefaultAndOverride() {
+    func testCancellingOldSubscriptionDoesNotAffectReplacement() async throws {
+        let net = client(.share)
+        let endpoint = CryoEndpoint(path: "/wait")
+        let old = net.request(endpoint)
+        let previous = try await old.underlyingRequest()
+        previous.cancel()
+
+        let replacement = net.request(endpoint)
+        defer { replacement.cancel() }
+        let current = try await replacement.underlyingRequest()
+        XCTAssertFalse(previous === current)
+        old.cancel()
+        XCTAssertFalse(current.isCancelled)
+        let other = net.request(endpoint)
+        defer { other.cancel() }
+        let shared = try await other.underlyingRequest()
+        XCTAssertTrue(shared === current)
+    }
+
+    func testDefaultAndOverride() async throws {
         for net in [client(), client(.share)] {
             let endpoint = CryoEndpoint(path: "/wait", duplicatePolicy: net.getConfiguration().duplicatePolicy == .allow ? nil : .allow)
             let a = net.request(endpoint)
             let b = net.request(endpoint)
-            XCTAssertFalse(a.request === b.request)
+            let one = try await a.underlyingRequest()
+            let two = try await b.underlyingRequest()
+            XCTAssertFalse(one === two)
             a.cancel()
             b.cancel()
         }
@@ -62,17 +86,19 @@ final class DuplicateTests: XCTestCase {
         let net = client()
         let endpoint = CryoEndpoint(path: "/wait", duplicatePolicy: .reject)
         let first = net.request(endpoint, parameters: ["a": 1, "b": 2])
+        let active = try await first.underlyingRequest()
         let blocked = net.request(endpoint, parameters: ["b": 2, "a": 1])
         defer { first.cancel(); blocked.cancel() }
-        guard first.request !== blocked.request else { return XCTFail() }
         do {
             _ = try await blocked.json()
             XCTFail()
         } catch let error as CryoFailure { XCTAssertEqual(error.kind, .duplicate) }
-        XCTAssertTrue(blocked.request.tasks.isEmpty)
+        do { _ = try await blocked.underlyingRequest(); XCTFail() }
+        catch let failure as CryoFailure { XCTAssertEqual(failure.kind, .duplicate) }
         first.cancel()
         let next = net.request(endpoint, parameters: ["a": 1, "b": 2])
-        XCTAssertFalse(next.request === first.request)
+        let retry = try await next.underlyingRequest()
+        XCTAssertFalse(retry === active)
         next.cancel()
     }
 
@@ -81,7 +107,9 @@ final class DuplicateTests: XCTestCase {
         let endpoint = CryoEndpoint(path: "/ok", method: .get, duplicatePolicy: .share)
         let a = net.request(endpoint)
         let b = net.request(endpoint)
-        XCTAssertTrue(a.request === b.request)
+        let one = try await a.underlyingRequest()
+        let two = try await b.underlyingRequest()
+        XCTAssertTrue(one === two)
         let done = expectation(description: "callback")
         a.json { json in
             XCTAssertEqual(json["value"].int, 42)
@@ -90,44 +118,51 @@ final class DuplicateTests: XCTestCase {
         let value = try await b.model(Int.self, keyPath: "value")
         XCTAssertEqual(value, 42)
         await fulfillment(of: [done], timeout: 2)
-        XCTAssertEqual(a.request.tasks.count, 1)
+        XCTAssertEqual(one.tasks.count, 1)
         let next = net.request(endpoint)
-        XCTAssertFalse(next.request === a.request)
+        let later = try await next.underlyingRequest()
+        XCTAssertFalse(later === one)
         next.cancel()
     }
 
-    func testOneCancelledTaskKeepsOtherSubscriberAlive() async {
+    func testOneCancelledTaskKeepsOtherSubscriberAlive() async throws {
         let net = client(.share)
         let endpoint = CryoEndpoint(path: "/wait")
         let first = net.request(endpoint)
         let second = net.request(endpoint)
-        XCTAssertTrue(first.request === second.request)
+        let one = try await first.underlyingRequest()
+        let two = try await second.underlyingRequest()
+        XCTAssertTrue(one === two)
         let task = Task { try await first.rawData() }
         task.cancel()
         _ = await task.result
-        XCTAssertFalse(second.request.isCancelled)
+        XCTAssertFalse(two.isCancelled)
         second.cancel()
-        XCTAssertTrue(first.request.isCancelled)
+        XCTAssertTrue(one.isCancelled)
     }
 
-    @MainActor func testAccountAndRequestIsolation() throws {
+    @MainActor func testAccountAndRequestIsolation() async throws {
         let session = CryoSession()
         try session.login(token: "one")
         let net = client(.share, session: session)
         let endpoint = CryoEndpoint(path: "/wait")
         let a = net.request(endpoint)
         let b = net.request(endpoint)
-        XCTAssertTrue(a.request === b.request)
+        let one = try await a.underlyingRequest()
+        let two = try await b.underlyingRequest()
+        XCTAssertTrue(one === two)
         let other = [
             net.request(endpoint, parameters: ["id": 2]),
             net.request(endpoint, headers: [.idempotencyKey("other")]),
             net.request(.init(path: "/wait", sendToken: false)),
             net.request(.init(path: "/wait", method: .get))
         ]
+        for result in other { _ = try await result.underlyingRequest() }
         try session.login(token: "two")
         let changed = net.request(endpoint)
         for result in other + [changed] {
-            XCTAssertFalse(result.request === a.request)
+            let separate = try await result.underlyingRequest()
+            XCTAssertFalse(separate === one)
             result.cancel()
         }
         a.cancel()

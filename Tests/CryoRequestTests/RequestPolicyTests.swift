@@ -126,7 +126,8 @@ final class RequestPolicyTests: XCTestCase {
             XCTAssertEqual(data["local"].string, "public")
             let unauthorized = net.request(.init(path: base + "/401", useBaseURL: false))
             _ = try? await unauthorized.fullJSON()
-            XCTAssertEqual(unauthorized.request.retryCount, 0)
+            let actualRequest = try await unauthorized.underlyingRequest()
+            XCTAssertEqual(actualRequest.retryCount, 0)
             XCTAssertTrue(session.isLoggedIn)
         }
         let same = try await net.request(.init(path: "https://FIRST.invalid:443/ok", useBaseURL: false))
@@ -353,7 +354,8 @@ final class ParameterEncodingTests: XCTestCase {
             let endpoint = CryoEndpoint(path: "/ok?page=1", method: method)
             let result = api.request(endpoint, parameters: Input())
             _ = try await result.data()
-            let sent = try XCTUnwrap(result.request.request)
+            let underlying = try await result.underlyingRequest()
+            let sent = try XCTUnwrap(underlying.request)
             XCTAssertEqual(sent.url?.query, "page=1&display_name=A%20%26%20B")
             XCTAssertNil(sent.httpBody)
             XCTAssertNil(sent.value(forHTTPHeaderField: "Content-Type"))
@@ -368,14 +370,16 @@ final class ParameterEncodingTests: XCTestCase {
             let result = api.request(.init(path: "/ok", method: method), parameters: [Input()],
                                      headers: [.contentType("application/local")])
             _ = try await result.data()
-            let sent = try XCTUnwrap(result.request.request)
+            let underlying = try await result.underlyingRequest()
+            let sent = try XCTUnwrap(underlying.request)
             XCTAssertEqual(sent.value(forHTTPHeaderField: "Content-Type"), "application/local")
             let json = try JSONSerialization.jsonObject(with: XCTUnwrap(sent.httpBody)) as? [[String: String]]
             XCTAssertEqual(json, [["display_name": "A & B"]])
         }
         let request = api.request(.init(path: "/ok", encoding: .form), parameters: Input())
         _ = try await request.data()
-        XCTAssertEqual(request.request.request?.value(forHTTPHeaderField: "Content-Type"), "application/global")
+        let underlying = try await request.underlyingRequest()
+        XCTAssertEqual(underlying.request?.value(forHTTPHeaderField: "Content-Type"), "application/global")
     }
 
     func testStreamMatchesDictionaryAndModel() async throws {
@@ -386,12 +390,13 @@ final class ParameterEncodingTests: XCTestCase {
             return value
         })] {
             let endpoint = CryoEndpoint(path: "/ok", encoding: encoding)
-            let dictionary: [String: Any] = ["display_name": "A & B"]
+            let dictionary: [String: any Sendable] = ["display_name": "A & B"]
             let response = api.request(endpoint, parameters: dictionary)
             _ = try await response.data()
             let stream = api.streamRequest(endpoint, parameters: Input())
             for try await _ in stream.dataStream() {}
-            let sent = try XCTUnwrap(response.request.request)
+            let underlying = try await response.underlyingRequest()
+            let sent = try XCTUnwrap(underlying.request)
             let streamed = try XCTUnwrap(stream.request.request)
             XCTAssertEqual(sent.url, streamed.url)
             XCTAssertEqual(sent.httpBody, streamed.httpBody)
@@ -413,7 +418,7 @@ final class ParameterEncodingTests: XCTestCase {
         let api = client()
         let response = api.request(.init(path: "/ok", method: .get), parameters: [Input()])
         do { _ = try await response.data(); XCTFail() }
-        catch { XCTAssertNil(response.request.task) }
+        catch { XCTAssertNil(response.handle.transfer) }
         let stream = api.streamRequest(.init(path: "/ok"), parameters: Double.nan)
         do { for try await _ in stream.dataStream() {}; XCTFail() }
         catch { XCTAssertNil(stream.request.task) }

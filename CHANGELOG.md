@@ -1,5 +1,131 @@
 # Changelog
 
+## 下一主版本（未发布）
+
+### 升级前检查
+
+**所有普通请求准备完成后会自动发送。** 2.0.0 配合 Alamofire 5.10.2 默认 Session 时，未订阅读取的 `.allow` 可能停留在初始化状态，另外两种策略会启动。本版统一启动时机。请检查预先创建写请求的代码，避免下单、删除、扣款等操作提前提交。
+
+**开发版最低工具链升级至 Swift 6.0。** SDK 默认启用 Swift 6 语言模式，最低系统仍为 iOS 17、macOS 14、tvOS 17、watchOS 10。App 可以继续使用 Swift 5 语言模式。
+
+- 字典参数从 `[String: Any]` 改为 `CryoParameters`（`[String: any Sendable]` 的别名）。可直接传字典，也可先声明 `let params: CryoParameters = ["name": "小明", "age": 18]`。普通请求也可提交 `Encodable`，同步编码后再异步准备。
+- 响应模型、流式模型、转换结果和上传模型须符合 `Sendable`。把旧可变模型拆为用于解码的值类型和主执行器管理的页面状态。直接使用 `try await result.json()` 可取得独立的 JSON，跨任务共享请提取为值类型或 Data。
+- 成功、局部失败、进度、队列回调和下载委托明确使用 `@MainActor`。`CryoStreamController` 的创建、控制和回调也在主执行器，分帧与解码仍在后台。登录失效通知在主执行器，普通全局失败处理器和日志输出需自行保证线程安全。
+- 新旧上传队列继续严格处理解码错误。旧队列池先移除登记再异步清理，避免同名新队列被旧清理流程移除。传错模型类型不会再删除其他类型的上传队列。
+
+将客户端和类型放在同一文件，示例域名请替换成实际服务。业务响应示例为 `{"code":200,"data":{"user":{"name":"小明"},"list":[{"name":"小明"}]}}`。
+
+```swift
+import Foundation
+import CryoRequest
+import SwiftyJSON
+
+// 同源接口使用标准业务包装。客户端仅初始化一次。
+@MainActor let service = CryoRequest {
+    $0.baseURL = "https://api.example.com"
+    $0.authSession = .shared
+    $0.responseConfig = .standard(successCodes: [200])
+}
+struct User: Decodable, Sendable { let name: String }
+struct Card: CryoJSONParseable, Sendable {
+    let name: String
+    init?(json: JSON) {
+        guard let name = json["name"].string else { return nil }
+        self.name = name
+    }
+}
+```
+
+### 请求启动、取消与底层访问
+
+1. 创建客户端、接口和调用 `request` 仍是同步的。参数快照完成后 SDK 异步取凭证、预处理并登记。准备失败、取消或拒绝重复时不发送。原非可选 `result.request` 改为 `try await result.underlyingRequest()`，只等待准备完成。直接取消底层对象会终止所有共享者。
+2. `.allow` 仍为默认值。`.share` 和 `.reject` 现在比较预处理完成后的实际内容，按登记顺序协调。不同凭证、查询、请求头、Cookie、请求体或超时不会合并。接口覆盖全局策略。无法确认凭证版本、自定义编码、流式请求体和底层 Session 拦截器独立发送。仅共享正在传输的普通请求，后续调用重新访问服务器。服务端幂等仍需要业务方复用幂等标识。
+
+```swift
+// 提前定义接口安全，只有确认后才创建请求。无需读取也会发送。
+let submitEndpoint = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
+@MainActor func confirmOrder(_ key: String) async throws {
+    try await service.request(submitEndpoint, headers: [.idempotencyKey(key)]).success()
+}
+
+@MainActor func inspectSharedRequest() async throws {
+    let endpoint = CryoEndpoint(path: "/profile", method: .get, duplicatePolicy: .share)
+    let first = service.request(endpoint)
+    let second = service.request(endpoint)
+    print(try await first.underlyingRequest().id) // 诊断用的真实传输 ID
+    first.cancel() // 仅放弃第一个调用
+    print(try await second.model(String.self, keyPath: "user.name")) // 小明
+}
+```
+
+### 响应、错误和日志
+
+3. 业务规则、字段选择、原文和完整响应解析、解码及转换在后台执行。自定义响应闭包和旧 parser 需要 `@Sendable`，请将 UI 赋值移到主执行器上的读取回调中。
+4. 同一传输的同一公共错误向同一处理器报告一次，局部错误逐个交付。独立处理器、静默和原文读取分别生效。登录失效仍核对当前会话。读取特有的路径、解码或闭包错误不影响其他读取。
+5. 同一传输只输出一次完整网络日志，后续解码问题追加带请求 ID、模型和路径的诊断。`.error` 不会因首次成功而漏掉后续错误。Release 仍关闭，上传文件正文和下载文件不进入日志。没有新增解析或历史响应缓存。
+6. 新增 `map`，业务校验通过后转换 JSON。返回 nil 是有效结果，抛错为本次解析失败。
+7. 新增 `success`，校验 HTTP 和业务结果后返回 Void，不依赖 data。允许空正文的 204 接口可以显式选 `.raw`，需要业务码时仍使用标准规则。
+8. `model/models` 同时支持两种模型，双协议优先 Decodable。显式手动初始化覆盖默认桥接。旧 `jsonModel/jsonModels` 保留并标记废弃，旧路径是字面字段名，旧数组会过滤坏项。新路径支持点分字段和数组下标，坏项会报错。旧闭包式单模型返回 nil 仍失败。
+
+```swift
+@MainActor func readProfile() async throws {
+    let result = service.request(.init(path: "/profile", method: .get))
+    // 新入口同时支持原生和手动模型。
+    let user = try await result.model(User.self, keyPath: "user")
+    let cards = try await result.models(Card.self, keyPath: "list")
+    let text = try await result.map { $0["user"]["name"].stringValue }
+    print(user.name, cards[0].name, text) // 小明 小明 小明
+
+    // 显式选择手动初始化，或读取名字本身含点的字段。
+    let manual = try await result.map { Card(json: $0["user"]) }
+    let literal = try await result.map { $0["user.name"].string }
+    print(manual?.name as Any, literal as Any) // Optional("小明") nil
+
+    // 旧写法仍可编译，会收到废弃警告。
+    _ = try await result.jsonModel(Card.self, keyPath: "user")
+    _ = try await result.jsonModels(Card.self, keyPath: "list")
+    _ = try await result.jsonModel(parser: { $0["user"]["name"].string })
+
+    // 后端返回 {"code":200} 即可完成。业务失败仍会抛错。
+    try await service.request(.init(path: "/mark-read")).success()
+}
+```
+
+### 文件传输与队列
+
+9. 客户端文件入口复用 Session、凭证、超时、默认头、预处理、刷新和错误规则。跨源地址默认隔离，跨源重定向拒绝。不同服务器请创建不同客户端，需要共享登录时显式指定同一会话。
+10. `upload` 的 `file:` 和 `files:` 分别提交单个文件和一个多文件表单。支持 Data、本地文件 URL、文本字段与单次请求头。使用 POST、PUT 或 PATCH 和自动编码，边界由编码器生成。返回 CryoResult，支持进度、取消和普通结果读取，解码失败不重传。
+11. `download` 支持 GET 端点或完整 URL，参数按查询编码。默认使用 Caches/CryoRequest，也可指定文件名或目标 URL。同名冲突报错，失败或取消清理临时文件。支持进度和进程内暂停恢复。非 2xx 错误正文限制 64 KiB，默认允许合法 JSON 文件，仅 `validateJSON: true` 按响应规则校验 JSON 类型且限制 64 KiB。
+12. `uploadManager` 和 `downloadManager` 在每个客户端独立复用兼容队列，配置冲突抛错。认证队列只接受 CryoSession 或内置 Token 管理器。旧任务不能使用新账号凭证继续。原有独立和全局池接口保留，新旧上传管理器的模型解析失败都标记为失败，可通过 `failure` 查看原因。原独立下载管理器保留覆盖行为。
+
+上传和下载任务取消后会释放内部暂停控制对象。重新排队时清空上一次的失败信息和进度。独立下载队列也能通过任务的 `failure` 查看地址解析、HTTP 和写入错误。
+
+```swift
+struct Attachment: Decodable { let url: String }
+@MainActor func transfer(_ bytes: Data, local: URL, target: URL) async throws {
+    let endpoint = CryoEndpoint(path: "/files")
+    let image = CryoUploadFile(data: bytes, fileName: "a.jpg", mimeType: "image/jpeg")
+    let disk = CryoUploadFile(fileURL: local)
+    // 单文件读取后端返回的 data.url。多个文件也可以一次提交。
+    let posted = try await service.upload(endpoint, file: image).model(Attachment.self)
+    print(posted.url)
+    try await service.upload(endpoint, files: [image, disk], parameters: ["group": "photos"]).success()
+
+    // 直接获取本地 URL。下载时可在按钮事件中调用 pause、resume 或 cancel。
+    let task = service.download(.init(path: "/guide", method: .get), destination: target)
+    print(try await task.progress { print($0) }.file())
+
+    // 每个任务分别占用并发名额，默认最多三个。
+    let uploads = try service.uploadManager(endpoint, identifier: "images", model: Attachment.self)
+    let id = await uploads.addTask(files: [image])
+    await uploads.startTask(id: id)
+    let downloads = try service.downloadManager(identifier: "videos", maxConcurrentDownloads: 2)
+    let ids = await downloads.batchDownload(pathsOrURLs: ["/a.mp4", "/b.mp4"])
+    print(ids.count) // 2
+}
+```
+
+
 ## CryoRequest 2.0.0
 
 本次为破坏性更新。最低版本为 iOS 17、macOS 14、tvOS 17 和 watchOS 10，使用 Swift 5.10 或更高版本。

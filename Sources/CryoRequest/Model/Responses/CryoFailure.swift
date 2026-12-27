@@ -5,7 +5,7 @@ import Foundation
 /// 该类型统一表示 HTTP、业务、网络、数据解析和取消等失败场景。
 /// 全局 ``CryoFailureHandling/handleFailure(_:request:)`` 与当前请求的局部失败
 /// 回调使用同一个 `CryoFailure` 实例。
-public struct CryoFailure: LocalizedError, @unchecked Sendable {
+public struct CryoFailure: LocalizedError, Sendable {
 
     /// 统一失败类别。
     public enum Kind: String, Sendable {

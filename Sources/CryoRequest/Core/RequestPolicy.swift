@@ -39,19 +39,36 @@ struct OriginRedirect: RedirectHandler {
 }
 
 /// 请求适配和响应解析分开选择。匿名请求不会安装登录会话的重试器。
-struct RequestPolicy {
+/// 固定一次调用使用的源、凭证、失败处理和预处理规则。
+struct RequestPolicy: Sendable {
+    /// 静默读取不登记通知，其他读取按处理器实例区分。
+    let handlerID: UUID?
+    /// 创建时的账号边界，供异步准备和排队任务复核。
+    let scope: FlightScope?
+    /// 同一账号刷新不会改变此标识。
+    let generation: UUID?
+    /// 合并同源默认头与单次覆盖后的集合。
     let headers: HTTPHeaders
+    /// 仅当前读取者使用的响应规则和通知策略。
     let response: CryoRequestIntercepting
-    let adapter: InterceptorAdapter
+    /// 预处理和重试均不可变更目标源。
+    private let target: HTTPOrigin?
+    /// 用选中的登录会话校验重试前后的账号版本。
+    private let authenticationSession: CryoAuthenticationSessionManaging?
+    /// 认证请求用于绑定初始登录版本和刷新决定。
     let context: RequestAuthenticationContext?
+    /// 综合目标源与端点覆盖后是否允许携带凭证。
     let sendsToken: Bool
+    /// 关闭认证时使用隔离的空凭证存储。
     let tokens: CryoTokenManaging
+    /// 单次覆盖优先，仅同源继承全局预处理器。
     let extra: CryoRequestAdapter?
 
+    /// 在创建时解析客户端和端点配置，供普通请求及文件任务共用。
     init(_ model: CryoEndpoint, config: CryoRequestConfiguration, headers explicit: [HTTPHeader]) {
         let url = model.fullURL(with: config.baseURL)
         let same = HTTPOrigin.matches(config.baseURL, url)
-        let target = HTTPOrigin(URL(string: url))
+        target = HTTPOrigin(URL(string: url))
         let independent = model.credentials
         let trusted = same || (!model.useBaseURL && independent != nil
             && independent !== config.authSession && independent !== (config.tokenManager as? CryoSession))
@@ -71,6 +88,11 @@ struct RequestPolicy {
 
         let handler = model.failures.inherits || model.failures.silent ? config.failureHandler : model.failures
         let quiet = model.failures.silent || handler.silent
+        handlerID = quiet ? nil : handler.identity
+        scope = selectedSession?.flightScope ?? (config.tokenManager as? CryoSession)?.flightScope
+            ?? (type(of: config.tokenManager) == CryoDefaultTokenManager.self
+                ? (config.tokenManager as? CryoDefaultTokenManager)?.flightScope : nil)
+        generation = scope?.id
         let rules = model.rules ?? config.responseConfig
         let bound: CryoDefaultInterceptor
         if authenticated, let selectedSession {
@@ -82,13 +104,16 @@ struct RequestPolicy {
             bound = CryoDefaultInterceptor(responseConfig: rules, handleFailure: quiet ? nil : handler.ordinary)
         }
         response = bound
-        let auth = bound.authenticationSession
-        let context = auth == nil ? nil : RequestAuthenticationContext()
-        self.context = context
-        let adapter = InterceptorAdapter(interceptor: bound, tokenManager: tokens,
-                                         authenticationSession: auth, authenticationContext: context,
-                                         expectedOrigin: target)
-        adapter.additionalAdapter = extra
-        self.adapter = adapter
+        authenticationSession = bound.authenticationSession
+        context = authenticationSession == nil ? nil : RequestAuthenticationContext()
+    }
+
+    /// 每次传输使用一个适配器，首次准备和后续重试共享其隔离状态。
+    func makeAdapter(multipartType: String? = nil) -> InterceptorAdapter {
+        InterceptorAdapter(interceptor: response, tokenManager: tokens,
+                           authenticationSession: authenticationSession,
+                           authenticationContext: context, expectedOrigin: target, additionalAdapter: extra,
+                           accountScope: sendsToken ? scope : nil, generation: sendsToken ? generation : nil,
+                           multipartType: multipartType)
     }
 }

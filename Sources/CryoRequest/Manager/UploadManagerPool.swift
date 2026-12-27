@@ -4,7 +4,7 @@ import Alamofire
 // 多实例池，支持泛型队列
 public actor CryoUploadManagerPool {
     public static let shared = CryoUploadManagerPool()
-    private var managers: [String: AnyObject] = [:]
+    private var managers: [String: any Actor] = [:]
 
     /// 获取或创建指定 identifier 的泛型 CryoUploadManager
     /// - Parameters:
@@ -19,10 +19,10 @@ public actor CryoUploadManagerPool {
     ///   - session: 首次创建时使用的会话，默认 Session.default。
     ///   - logging: 首次创建时使用的日志配置，DEBUG 默认详细输出，Release 不输出。
     /// - Returns: 泛型 CryoUploadManager<Model>
-    public func manager<Model: CryoJSONParseable>(
+    public func manager<Model: CryoJSONParseable & Sendable>(
         for identifier: String,
         uploadURL: URL,
-        parameters: [String: Any]? = nil,
+        parameters: CryoParameters? = nil,
         headers: HTTPHeaders? = nil,
         maxConcurrentUploads: Int = 3,
         modelType: Model.Type,
@@ -46,15 +46,15 @@ public actor CryoUploadManagerPool {
     }
 
     /// 获取指定 identifier 的泛型 CryoUploadManager
-    public func getManager<Model: CryoJSONParseable>(for identifier: String, modelType: Model.Type) -> CryoUploadManager<Model>? {
+    public func getManager<Model: CryoJSONParseable & Sendable>(for identifier: String, modelType: Model.Type) -> CryoUploadManager<Model>? {
         managers[identifier] as? CryoUploadManager<Model>
     }
 
     /// 移除指定 identifier 的 CryoUploadManager
-    public func removeManager<Model: CryoJSONParseable>(for identifier: String, modelType: Model.Type) async {
+    public func removeManager<Model: CryoJSONParseable & Sendable>(for identifier: String, modelType: Model.Type) async {
         if let manager = managers[identifier] as? CryoUploadManager<Model> {
+            managers[identifier] = nil
             await manager.deleteAllTasks()
         }
-        managers[identifier] = nil
     }
 }

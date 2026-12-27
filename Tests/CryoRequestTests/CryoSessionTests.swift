@@ -1,23 +1,37 @@
 import Alamofire
 import Observation
 import XCTest
+import os
 @testable import CryoRequest
 
-/// 仅由主线程测试和主线程会话读写。
-private final class TestStore: CryoTokenStoring, @unchecked Sendable {
-    var value: String?
-    var fails = false
+/// 失败开关和对应的读写共享一把锁，模拟可从多个任务访问的存储。
+private final class TestStore: CryoTokenStoring {
+    private struct State: Sendable {
+        var value: String?
+        var fails = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    var value: String? {
+        get { state.withLock { $0.value } }
+        set { state.withLock { $0.value = newValue } }
+    }
+    var fails: Bool {
+        get { state.withLock { $0.fails } }
+        set { state.withLock { $0.fails = newValue } }
+    }
     func load() throws -> String? {
-        if fails { throw CocoaError(.fileReadUnknown) }
-        return value
+        try state.withLock {
+            if $0.fails { throw CocoaError(.fileReadUnknown) }
+            return $0.value
+        }
     }
-    func save(_ token: String) throws {
-        if fails { throw CocoaError(.fileWriteUnknown) }
-        value = token
-    }
-    func delete() throws {
-        if fails { throw CocoaError(.fileWriteUnknown) }
-        value = nil
+    func save(_ token: String) throws { try write(token) }
+    func delete() throws { try write(nil) }
+    private func write(_ token: String?) throws {
+        try state.withLock {
+            if $0.fails { throw CocoaError(.fileWriteUnknown) }
+            $0.value = token
+        }
     }
 }
 

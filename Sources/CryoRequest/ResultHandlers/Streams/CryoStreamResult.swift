@@ -1,6 +1,7 @@
 import Foundation
 import Alamofire
 import SwiftyJSON
+import os
 
 // MARK: - 流式请求结果对象
 
@@ -15,7 +16,7 @@ import SwiftyJSON
 /// let stream = CryoStreamResult(request: dataStreamRequest)
 /// for try await data in stream.dataStream() { ... }
 /// ```
-public class CryoStreamResult {
+public final class CryoStreamResult: Sendable {
     /// 底层 Alamofire DataStreamRequest
     public let request: DataStreamRequest
 
@@ -63,8 +64,8 @@ public class CryoStreamResult {
 
     /// 每个订阅独立分帧。最后一位消费者提前终止才取消共享请求。
     private func stream<T>(_ format: StreamFrames.Format,
-                           transform: @escaping (Data, StreamFrames.Format) throws -> T) -> AsyncThrowingStream<T, Error> {
-        let frames = StreamFrames(format)
+                           transform: @escaping @Sendable (Data, StreamFrames.Format) throws -> sending T) -> AsyncThrowingStream<T, Error> {
+        let state = OSAllocatedUnfairLock<StreamFrames?>(initialState: StreamFrames(format))
         let queue = DispatchQueue(label: "CryoRequest.stream.decoder")
         return AsyncThrowingStream { [request, consumers, session] continuation in
             consumers.acquire()
@@ -77,10 +78,16 @@ public class CryoStreamResult {
             }
             request.responseStream(on: queue) { [weak request, session] chunk in
                 _ = session
-                guard let request, !frames.finished else { return }
+                dispatchPrecondition(condition: .onQueue(queue))
+                guard let request else { return }
+                if let status = request.response?.statusCode, !(200..<300).contains(status),
+                   case .stream = chunk.event { return }
+                // 串行队列保证分片顺序。取出状态后在锁外解码，避免持锁调用自定义模型。
+                guard var frames = state.withLock({ current in
+                    defer { current = nil }
+                    return current
+                }) else { return }
                 do {
-                    if let status = request.response?.statusCode, !(200..<300).contains(status),
-                       case .stream = chunk.event { return }
                     let data: Data?
                     switch chunk.event {
                     case .stream(.success(let bytes)): data = bytes
@@ -91,12 +98,13 @@ public class CryoStreamResult {
                     try frames.consume(data, mime: request.response?.mimeType) { bytes, mode in
                         continuation.yield(try transform(bytes, mode))
                     }
-                    if data == nil {
-                        frames.finished = true
+                    // 只有正常处理完分片才放回状态。结束或失败后忽略迟到的分片。
+                    if data != nil {
+                        state.withLock { [frames] in $0 = frames }
+                    } else {
                         continuation.finish()
                     }
                 } catch {
-                    frames.finished = true
                     continuation.finish(throwing: error)
                 }
             }
@@ -114,11 +122,11 @@ public class CryoStreamResult {
     }
 
     /// 按响应格式分帧，并转换为指定的 CryoJSONParseable 类型。
-    public func modelStream<T: CryoJSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+    public func modelStream<T: CryoJSONParseable & Sendable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         stream(.auto) { bytes, _ in try Self.model(type, bytes) }
     }
 
-    private static func model<T: CryoJSONParseable>(_ type: T.Type, _ data: Data) throws -> T {
+    private static func model<T: CryoJSONParseable & Sendable>(_ type: T.Type, _ data: Data) throws -> T {
         guard let model = try JSON(data: data).toModel(type) else {
             throw CryoFailure(kind: .decoding, message: "流式消息无法转换为模型")
         }
@@ -126,12 +134,12 @@ public class CryoStreamResult {
     }
 
     /// 解码 SSE、完整 JSON 或逐行 JSON。未知类型按逐行 JSON 处理。
-    public func decodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+    public func decodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         stream(.auto) { bytes, _ in try decoder.decode(type, from: bytes) }
     }
 
     /// 强制按 LF 或 CRLF 分隔 JSON，正常结束时解析末尾无换行的记录。
-    public func lineDelimitedDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+    public func lineDelimitedDecodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         stream(.lines) { bytes, _ in try decoder.decode(type, from: bytes) }
     }
 
@@ -145,7 +153,7 @@ public class CryoStreamResult {
     /// 将每个完整 SSE 事件的 data 转换为模型。
     /// - Parameter type: 目标模型类型。
     /// - Returns: 单次订阅的模型流，转换失败时终止。
-    public func sseModelStream<T: CryoJSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+    public func sseModelStream<T: CryoJSONParseable & Sendable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         stream(.sse) { bytes, _ in try Self.model(type, bytes) }
     }
 
@@ -154,17 +162,17 @@ public class CryoStreamResult {
     ///   - type: 目标模型类型。
     ///   - decoder: 解码器，默认使用新的 JSONDecoder。
     /// - Returns: 单次订阅的模型流，解码失败时终止。
-    public func sseDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+    public func sseDecodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         stream(.sse) { bytes, _ in try decoder.decode(type, from: bytes) }
     }
 
     /// 收到数据后根据实际 MIME 类型选择分帧方式。
-    public func autoDecodableStream<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
+    public func autoDecodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         decodableStream(type, decoder: decoder)
     }
 
     /// 收到数据后根据实际 MIME 类型选择分帧方式。
-    public func autoModelStream<T: CryoJSONParseable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
+    public func autoModelStream<T: CryoJSONParseable & Sendable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         modelStream(type)
     }
 
@@ -180,17 +188,22 @@ public class CryoStreamResult {
     }
 }
 
-/// 仅由单个订阅的串行队列访问。JSON 文档与 NDJSON 行的缓冲上限为 16 MiB。
-private final class StreamFrames: @unchecked Sendable {
-    enum Format { case raw, auto, items, sse, lines, document }
+/// 每个订阅独享的分帧状态。JSON 文档与 NDJSON 行的缓冲上限为 16 MiB。
+private struct StreamFrames: Sendable {
+    /// 自动模式在首次收到响应时按 MIME 类型确定实际格式。
+    enum Format: Sendable { case raw, auto, items, sse, lines, document }
+    /// 当前订阅采用的分帧方式。
     private var mode: Format
+    /// 保留跨网络分片的事件、行和游标。
     private var parser = SSEParser()
+    /// 尚未解码的 JSON 文档或单行数据。
     private var buffer = Data()
-    var finished = false
 
+    /// 每个新订阅从空缓冲区开始。
     init(_ mode: Format) { self.mode = mode }
 
-    func consume(_ bytes: Data?, mime: String?, emit: (Data, Format) throws -> Void) throws {
+    /// 按顺序交付完整记录。传入 nil 表示流结束，尝试交付最后一条 JSON。
+    mutating func consume(_ bytes: Data?, mime: String?, emit: (Data, Format) throws -> Void) throws {
         if mode == .auto || mode == .items {
             let type = mime?.lowercased() ?? ""
             if type == "text/event-stream" { mode = .sse }
@@ -224,7 +237,8 @@ private final class StreamFrames: @unchecked Sendable {
         }
     }
 
-    private func flush(_ emit: (Data, Format) throws -> Void) throws {
+    /// 仅交付非空白记录，解码失败也释放本条记录的内容。
+    private mutating func flush(_ emit: (Data, Format) throws -> Void) throws {
         defer { buffer.removeAll(keepingCapacity: true) }
         if buffer.contains(where: { ![9, 10, 13, 32].contains($0) }) { try emit(buffer, mode) }
     }
@@ -281,18 +295,16 @@ public enum CryoStreamDataItem {
 /// CryoStreamController
 ///
 /// 用于管理和控制流式请求的控制器，支持随时启动、停止流消费任务。
-/// 提供多种流回调启动方式：Data、JSON、Decodable、SSE 事件
+/// 控制器及消费回调位于主执行器，分帧和解码仍在每个订阅的后台串行队列执行。
+@MainActor
 public final class CryoStreamController {
     /// 关联的 CryoStreamResult
     public let streamResult: CryoStreamResult
-    private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var generation = UUID()
 
     /// 当前是否有消费任务。并发调用启动方法只保留第一个订阅。
     public var isActive: Bool {
-        lock.lock()
-        defer { lock.unlock() }
         return task != nil
     }
 
@@ -303,30 +315,28 @@ public final class CryoStreamController {
     deinit { task?.cancel() }
 
     /// 启动原始数据消费，回调返回 false 时停止消费。
-    public func startDataStream(onData: @escaping (Data) -> Bool) {
+    public func startDataStream(onData: @escaping @MainActor @Sendable (Data) -> Bool) {
         start({ $0.dataStream() }, receive: onData)
     }
 
     /// 启动 JSON 消费，回调返回 false 时停止消费。
-    public func startJSONStream(onJSON: @escaping (JSON) -> Bool) {
+    public func startJSONStream(onJSON: @escaping @MainActor @Sendable (JSON) -> Bool) {
         start({ $0.jsonStream() }, receive: onJSON)
     }
 
     /// 启动模型消费，回调返回 false 时停止消费。
-    public func startDecodableStream<T: Decodable>(_ type: T.Type, onModel: @escaping (T) -> Bool) {
+    public func startDecodableStream<T: Decodable & Sendable>(_ type: T.Type, onModel: @escaping @MainActor @Sendable (T) -> Bool) {
         start({ $0.decodableStream(type) }, receive: onModel)
     }
 
     /// 启动单次 SSE 消费，没有自动重连。
     /// - Parameter onEvent: 每次接收一个完整事件的 data，返回 false 停止消费。
-    public func startSSEStream(onEvent: @escaping (String) -> Bool) {
+    public func startSSEStream(onEvent: @escaping @MainActor @Sendable (String) -> Bool) {
         start({ $0.sseStream() }, receive: onEvent)
     }
 
     private func start<T>(_ makeStream: (CryoStreamResult) -> AsyncThrowingStream<T, Error>,
-                          receive: @escaping (T) -> Bool) {
-        lock.lock()
-        defer { lock.unlock() }
+                          receive: @escaping @MainActor @Sendable (T) -> Bool) {
         guard task == nil else { return }
         let id = UUID()
         generation = id
@@ -344,17 +354,13 @@ public final class CryoStreamController {
     }
 
     private func finished(_ id: UUID) {
-        lock.lock()
-        defer { lock.unlock() }
         if id == generation { task = nil }
     }
 
     /// 停止当前订阅，最后一位消费者离开时取消网络请求。
     public func stop() {
-        lock.lock()
         let current = task
         task = nil
-        lock.unlock()
         current?.cancel()
     }
 }

@@ -29,6 +29,8 @@ public struct CryoFailureHandler: Sendable {
     public static let inherited = Self(inherit: true)
     private(set) var inherits = false
     private init(inherit: Bool) { self.init(); inherits = inherit }
+    /// 处理器随配置复制时保留身份，用于同一传输内的公共错误去重。
+    let identity = UUID()
     let statuses: Set<Int>
     let codes: Set<Int>
     let expired: (@MainActor @Sendable (CryoFailure) -> Void)?
