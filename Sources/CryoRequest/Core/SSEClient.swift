@@ -3,17 +3,18 @@ import Foundation
 
 public extension CryoRequest {
     /// 创建前台 GET 订阅。调用 ``CryoSSEClient/connect(_:)`` 后才建立连接。
+    /// Creates a foreground GET subscription. Call `connect(_:)` to start receiving events. Cancel and release the client before changing accounts.
     ///
     /// - Parameters:
-    ///   - path: 与 baseURL 直接拼接的路径，可带已编码查询参数。
-    ///   - parameters: 未编码的查询字典。已有查询参数会保留。
-    ///   - headers: 额外业务头，同名覆盖基础配置。Accept、Cache-Control 和游标由客户端管理。
-    ///   - timeout: 等待网络数据的秒数，默认 60，非正值回退到全局超时。
-    ///   - autoReconnect: 默认启用，关闭后仍允许一次 401 刷新。
-    ///   - session: 覆盖当前配置的会话，默认复用 CryoRequest 的 Session。
-    ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。
-    ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。
-    /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。
+    ///   - path: 与 baseURL 直接拼接的路径，可带已编码查询参数。 Path appended to the base URL, optionally including encoded query items.
+    ///   - parameters: 未编码的查询字典。已有查询参数会保留。 Query fields appended to the subscription URL.
+    ///   - headers: 额外业务头，同名覆盖基础配置。Accept、Cache-Control 和游标由客户端管理。 Request headers that override matching defaults.
+    ///   - timeout: 等待网络数据的秒数，默认 60，非正值回退到全局超时。 Data timeout in seconds, normally 60. Nonpositive values inherit the client timeout.
+    ///   - autoReconnect: 默认启用，关闭后仍允许一次 401 刷新。 Reconnect automatically by default. Disabling this still permits one refresh after HTTP 401.
+    ///   - session: 覆盖当前配置的会话，默认复用 CryoRequest 的 Session。 Alamofire session used for transport.
+    ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。 Reconnect policy and stream buffer limits.
+    ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。 Initial cursor. Empty values and those containing CR, LF or NUL are ignored.
+    /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。 A new inactive client that the caller must retain.
     /// - Important: 退出登录或切换账号前应取消并销毁旧实例。
     ///
     /// ### 使用示例
@@ -39,17 +40,18 @@ public extension CryoRequest {
     }
 
     /// 创建前台 GET 订阅。调用 ``CryoSSEClient/connect(_:)`` 后才建立连接。
+    /// Creates a foreground GET subscription with an Encodable query. Call `connect(_:)` to start. Cancel and release the client before changing accounts.
     ///
     /// - Parameters:
-    ///   - path: 与 baseURL 直接拼接的路径，可带已编码查询参数。
-    ///   - parameters: 顶层为对象的查询模型。编码失败通过 failed 事件报告。
-    ///   - headers: 额外业务头，同名覆盖基础配置。Accept、Cache-Control 和游标由客户端管理。
-    ///   - timeout: 等待网络数据的秒数，默认 60，非正值回退到全局超时。
-    ///   - autoReconnect: 默认启用，关闭后仍允许一次 401 刷新。
-    ///   - session: 覆盖当前配置的会话，默认复用 CryoRequest 的 Session。
-    ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。
-    ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。
-    /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。
+    ///   - path: 与 baseURL 直接拼接的路径，可带已编码查询参数。 Path appended to the base URL, optionally including encoded query items.
+    ///   - parameters: 顶层为对象的查询模型。编码失败通过 failed 事件报告。 Query fields appended to the subscription URL.
+    ///   - headers: 额外业务头，同名覆盖基础配置。Accept、Cache-Control 和游标由客户端管理。 Request headers that override matching defaults.
+    ///   - timeout: 等待网络数据的秒数，默认 60，非正值回退到全局超时。 Data timeout in seconds, normally 60. Nonpositive values inherit the client timeout.
+    ///   - autoReconnect: 默认启用，关闭后仍允许一次 401 刷新。 Reconnect automatically by default. Disabling this still permits one refresh after HTTP 401.
+    ///   - session: 覆盖当前配置的会话，默认复用 CryoRequest 的 Session。 Alamofire session used for transport.
+    ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。 Reconnect policy and stream buffer limits.
+    ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。 Initial cursor. Empty values and those containing CR, LF or NUL are ignored.
+    /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。 A new inactive client that the caller must retain.
     /// - Important: 退出登录或切换账号前应取消并销毁旧实例。
     ///
     /// ### 使用示例
@@ -95,37 +97,52 @@ public extension CryoRequest {
 }
 
 /// 每个实例绑定一个账号的一条订阅。由调用方持有，并在切换账号时销毁。
+/// One subscription for one account. Retain it and discard it when changing accounts.
 @MainActor
 public final class CryoSSEClient {
     /// 连接状态快照，所有变更均发生在主线程。
+    /// Connection state updated on the main thread.
     public enum State: Equatable, Sendable {
         /// 尚未连接或已主动停止。
+        /// The subscription has not started or was cancelled.
         case idle
         /// 准备请求或等待响应头。
+        /// Preparing the request or awaiting response headers.
         case connecting
         /// 已接受 HTTP 200 事件流。
+        /// An HTTP 200 event stream has been accepted.
         case connected
         /// 正在等待共享 Token 刷新。
+        /// Waiting for the shared token refresh.
         case refreshing
         /// 正在等待退避计时结束。
+        /// Waiting for the reconnect delay.
         case reconnecting
         /// 正常结束，可手动重新连接。
+        /// The stream ended normally and can be restarted manually.
         case closed
         /// 已终止的错误，可手动重新连接。
+        /// The stream stopped after a failure and can be restarted manually.
         case failed
     }
 
     /// 订阅的有序主线程通知。终止后不会再发送该连接的事件。
+    /// Ordered main-thread notifications. A terminated connection delivers no further events.
     public enum Update: Sendable {
         /// 响应状态和 MIME 类型均通过校验。
+        /// The HTTP status and MIME type passed validation.
         case connected
         /// 完整业务消息，注释心跳不会触发。
+        /// A complete message. Comment heartbeats do not generate events.
         case event(CryoSSEEvent)
         /// 等待秒数及原因。正常 EOF 时原因为 nil。
+        /// Delay in seconds and optional cause. Normal EOF has no error.
         case reconnecting(TimeInterval, CryoFailure?)
         /// 终止性错误或重连预算耗尽。不会触发普通请求的全局失败回调。
+        /// A terminal failure or exhausted retry budget. Ordinary failure handlers are not called.
         case failed(CryoFailure)
         /// HTTP 204，或正常 EOF 后已禁用重连或次数耗尽。
+        /// HTTP 204 or a normal EOF with no remaining reconnect attempts.
         case closed
     }
 
@@ -161,8 +178,10 @@ public final class CryoSSEClient {
     /// 上次交付消息后已安排的重连次数。
     private var retries = 0
     /// 当前连接阶段，初始为 idle。
+    /// The current connection phase, initially idle.
     public private(set) var state: State = .idle
     /// 最近完整事件块提交的游标。取消后保留，空 id 会清除。需要服务端按此位置补发。
+    /// The last committed event cursor survives cancellation. An empty ID clears it. Replay requires server support.
     public private(set) var lastEventID: String?
 
     /// 保存工厂合并的请求配置，过滤不适合作为请求头的初始游标。
@@ -201,7 +220,9 @@ public final class CryoSSEClient {
     }
 
     /// 连接中、刷新中或等待重连时重复调用无效。所有回调都在主线程。
-    /// - Parameter receive: 按接收顺序执行的通知闭包。引用持有者时请使用弱引用。
+    /// Starts receiving on the main thread. Repeated calls during connection, refresh or backoff have no effect.
+    ///
+    /// - Parameter receive: 按接收顺序执行的通知闭包。引用持有者时请使用弱引用。 Receives ordered subscription updates on the main thread.
     public func connect(_ receive: @escaping @MainActor (Update) -> Void) {
         guard handler == nil else { return }
         logging.sse("正在连接 " + logging.safeURL(try? prepared.asURLRequest().url))
@@ -212,6 +233,7 @@ public final class CryoSSEClient {
     }
 
     /// 静默取消当前请求和待执行任务，保留已分发的游标供下次 connect 使用。
+    /// Silently cancels work and preserves the delivered cursor for the next connection.
     public func cancel() {
         handler = nil
         pending?.cancel()

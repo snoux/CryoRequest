@@ -291,7 +291,13 @@ struct ProfileSummary: Decodable, Sendable {
 
 ## 取值
 
-**`keyPath` 从提取后的数据开始。** 上例已经取出 `data`，所以列表写 `"list"`，第一个名字写 `"list.0.name"`。数组下标从 0 开始。如果[响应拦截器直接取出列表](#单接口响应规则)，就能省略 `keyPath`。
+回到[快速开始](#快速开始)的 `GET /members`。原始响应中的成员列表位于 `data.list`。`memberRule` 检查 `code == 0` 后取出 `data`，得到下面的对象。
+
+```json
+{"total":2,"list":[{"id":1,"name":"小明"},{"id":2,"name":"小林"}]}
+```
+
+**`keyPath` 从这个对象开始。** 读列表用 `"list"`，读第一位成员的姓名用 `"list.0.name"`，结果是“小明”。数组下标从 0 开始。如果[单接口规则直接取出列表](#单接口响应规则)，读取整个数组时就能省略 `keyPath`。
 
 ```swift
 func readMembers() async throws {
@@ -308,7 +314,7 @@ func readMembers() async throws {
 }
 ```
 
-| 想读什么 | 调用 | 上例得到的内容 |
+| 想读什么 | 调用 | 成员接口的结果 |
 | --- | --- | --- |
 | 业务数据 | `try await result.json()` | `data` 内的 `total` 和 `list` |
 | 指定节点 | `try await result.json(keyPath: "list.1")` | `{"id":2,"name":"小林"}` |

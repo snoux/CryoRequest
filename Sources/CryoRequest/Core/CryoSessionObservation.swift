@@ -1,6 +1,7 @@
 import Foundation
 
 /// 单个登录状态订阅。持有此对象以持续接收事件，释放后自动停止。
+/// Retain this subscription to keep receiving login changes. Releasing it stops observation.
 @MainActor
 public final class CryoSessionObservation {
     fileprivate var handler: (@MainActor (Bool) -> Void)?
@@ -13,6 +14,7 @@ public final class CryoSessionObservation {
     }
 
     /// 立即停止当前订阅并释放回调。可重复调用，不影响其他订阅。
+    /// Stops this observer and releases its callback. Safe to repeat.
     public func cancel() {
         guard handler != nil else { return }
         handler = nil

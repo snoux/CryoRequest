@@ -17,13 +17,14 @@ import Alamofire
 public extension CryoResult {
 
     /// 响应为 SwiftyJSON 对象，并直接转换为模型
+    /// Parses a model array from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型，需实现 CryoJSONParseable 协议
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号），若为 nil 则用整个 JSON
-    ///   - success: 成功回调，返回模型
-    ///   - failed: 失败回调，返回 CryoError
-    /// - Returns: CryoResult
+    ///   - type: 模型类型，需实现 CryoJSONParseable 协议。 Target type for the model or array elements.
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号），若为 nil 则用整个 JSON。 A single literal key. Dots are part of the name.
+    ///   - success: 成功回调，返回模型。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调，返回 CryoError。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     func rawJSONModel<T: CryoJSONParseable & Sendable>(
         _ type: T.Type,
@@ -52,12 +53,13 @@ public extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON 对象，并使用自定义闭包解析为模型
+    /// Parses a model array from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
-    ///   - parser: 后台执行的线程安全解析闭包
-    ///   - success: 成功回调，返回模型
-    ///   - failed: 失败回调，返回 CryoError
-    /// - Returns: CryoResult
+    ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
+    ///   - success: 成功回调，返回模型。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调，返回 CryoError。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     func rawJSONModel<T: Sendable>(
         parser: @escaping @Sendable (JSON) -> T?,
@@ -85,13 +87,14 @@ public extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON 对象，并直接转换为模型数组
+    /// Parses one model from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型，需实现 CryoJSONParseable 协议
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - success: 成功回调，返回模型数组
-    ///   - failed: 失败回调
-    /// - Returns: CryoResult
+    ///   - type: 模型类型，需实现 CryoJSONParseable 协议。 Target type for the model or array elements.
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    ///   - success: 成功回调，返回模型数组。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     func rawJSONModels<T: CryoJSONParseable & Sendable>(
         _ type: T.Type,
@@ -104,13 +107,14 @@ public extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON 对象，并用自定义闭包解析为模型数组
+    /// Parses one model from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - parser: 后台执行的线程安全解析闭包
-    ///   - success: 成功回调
-    ///   - failed: 失败回调
-    /// - Returns: CryoResult
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     func rawJSONModels<T: Sendable>(
         keyPath: String? = nil,
@@ -136,13 +140,14 @@ public extension CryoResult {
 public extension CryoResult {
 
     /// 从拦截器获取 SwiftyJSON 对象并转换为模型，失败时返回统一失败信息。
+    /// Parses a model array from validated business JSON using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型，需实现 `CryoJSONParseable` 和 `Sendable`。
-    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。
-    ///   - success: 模型解析成功回调。
-    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
-    /// - Returns: 当前 `CryoResult`，可继续链式调用。
+    ///   - type: 模型类型，需实现 `CryoJSONParseable` 和 `Sendable`。 Target type for the model or array elements.
+    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。 A single literal key. Dots are part of the name.
+    ///   - success: 模型解析成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前 `CryoResult`，可继续链式调用。 The same result for chaining additional readers.
     @discardableResult
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModel<T: CryoJSONParseable & Sendable>(
@@ -168,12 +173,13 @@ public extension CryoResult {
     }
 
     /// 从拦截器获取 SwiftyJSON 对象，使用自定义闭包转换为模型并返回统一失败信息。
+    /// Parses a model array from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
-    ///   - parser: 将 JSON 转换为模型的自定义闭包。
-    ///   - success: 模型解析成功回调。
-    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
-    /// - Returns: 当前 `CryoResult`，可继续链式调用。
+    ///   - parser: 将 JSON 转换为模型的自定义闭包。 Converts the selected JSON value into a model.
+    ///   - success: 模型解析成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前 `CryoResult`，可继续链式调用。 The same result for chaining additional readers.
     @discardableResult
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModel<T: Sendable>(
@@ -198,13 +204,14 @@ public extension CryoResult {
     }
 
     /// 从拦截器获取 SwiftyJSON 对象并转换为模型数组，失败时返回统一失败信息。
+    /// Parses one model from validated business JSON using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 数组元素类型，需实现 `CryoJSONParseable` 和 `Sendable`。
-    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。
-    ///   - success: 模型数组解析成功回调。
-    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
-    /// - Returns: 当前 `CryoResult`，可继续链式调用。
+    ///   - type: 数组元素类型，需实现 `CryoJSONParseable` 和 `Sendable`。 Target type for the model or array elements.
+    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。 A single literal key. Dots are part of the name.
+    ///   - success: 模型数组解析成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前 `CryoResult`，可继续链式调用。 The same result for chaining additional readers.
     @discardableResult
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModels<T: CryoJSONParseable & Sendable>(
@@ -221,13 +228,14 @@ public extension CryoResult {
     }
 
     /// 从拦截器获取 SwiftyJSON 对象，使用自定义闭包转换为数组并返回统一失败信息。
+    /// Parses one model from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
-    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。
-    ///   - parser: 将单个 JSON 元素转换为模型的自定义闭包。
-    ///   - success: 模型数组解析成功回调。
-    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。
-    /// - Returns: 当前 `CryoResult`，可继续链式调用。
+    ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。 A single literal key. Dots are part of the name.
+    ///   - parser: 将单个 JSON 元素转换为模型的自定义闭包。 Converts the selected JSON value into a model.
+    ///   - success: 模型数组解析成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前请求的统一失败回调。静默模式也会收到。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前 `CryoResult`，可继续链式调用。 The same result for chaining additional readers.
     @discardableResult
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModels<T: Sendable>(
@@ -270,12 +278,13 @@ public extension CryoResult {
 public extension CryoResult {
 
     /// await 方式，SwiftyJSON -> 单模型
+    /// Parses a model array from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    /// - Throws: 转换失败时抛出异常
-    /// - Returns: 解码后的模型
+    ///   - type: 模型类型。 Target type for the model or array elements.
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    /// - Throws: 转换失败时抛出异常。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 解码后的模型。 The decoded value.
     func rawJSONModel<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await awaitResponse { continuation in
             _ = rawJSONModel(type, keyPath: keyPath, success: { continuation.yield($0) },
@@ -284,11 +293,12 @@ public extension CryoResult {
     }
 
     /// await 方式，SwiftyJSON -> 单模型，支持自定义闭包
+    /// Parses a model array from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
-    ///   - parser: 后台执行的线程安全解析闭包
-    /// - Throws: 转换失败时抛出异常
-    /// - Returns: 解码后的模型
+    ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
+    /// - Throws: 转换失败时抛出异常。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 解码后的模型。 The decoded value.
     func rawJSONModel<T: Sendable>(parser: @escaping @Sendable (JSON) -> T?) async throws -> T {
         try await awaitResponse { continuation in
             _ = rawJSONModel(parser: parser, success: { continuation.yield($0) },
@@ -297,32 +307,37 @@ public extension CryoResult {
     }
 
     /// await 方式，SwiftyJSON -> 模型数组
+    /// Parses one model from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    /// - Returns: 模型数组
+    ///   - type: 模型类型。 Target type for the model or array elements.
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    /// - Returns: 模型数组。 The resulting array of models.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     func rawJSONModels<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await readRawAsync { try JSON(data: $0).toModelArray(T.self, keyPath: keyPath) }
     }
 
     /// await 方式，SwiftyJSON -> 模型数组，支持自定义闭包
+    /// Parses one model from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - parser: 后台执行的线程安全解析闭包
-    /// - Returns: 模型数组
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
+    /// - Returns: 模型数组。 The resulting array of models.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     func rawJSONModels<T: Sendable>(keyPath: String? = nil, parser: @escaping @Sendable (JSON) -> T?) async throws -> [T] {
         try await readRawAsync { try JSON(data: $0).toModelArray(keyPath: keyPath, parser: parser) }
     }
 
     /// await 方式，拦截器+SwiftyJSON -> 单模型
+    /// Parses a model array from validated business JSON using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
-    /// - Returns: 模型
+    ///   - type: 模型类型。 Target type for the model or array elements.
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 模型。 The decoded value.
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModel<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await awaitResponse { continuation in
@@ -335,11 +350,12 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON+自定义闭包 -> 单模型
+    /// Parses a model array from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
-    ///   - parser: 后台执行的线程安全解析闭包
-    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
-    /// - Returns: 模型
+    ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
+    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 模型。 The decoded value.
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModel<T: Sendable>(parser: @escaping @Sendable (JSON) -> T?) async throws -> T {
         try await awaitResponse { continuation in
@@ -352,12 +368,13 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON -> 模型数组
+    /// Parses one model from validated business JSON using the model initializer.
     ///
     /// - Parameters:
-    ///   - type: 模型类型
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
-    /// - Returns: 模型数组
+    ///   - type: 模型类型。 Target type for the model or array elements.
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 模型数组。 The resulting array of models.
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModels<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await awaitResponse { continuation in
@@ -370,12 +387,13 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON+自定义闭包 -> 模型数组
+    /// Parses one model from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
-    ///   - keyPath: 可选，单个字面字段名（不拆分点号）
-    ///   - parser: 后台执行的线程安全解析闭包
-    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。
-    /// - Returns: 模型数组
+    ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
+    ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
+    /// - Throws: `CryoFailure`，包含 HTTP、业务、网络或解析失败的结构化信息。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 模型数组。 The resulting array of models.
     @available(*, deprecated, message: "请改用 model/models 或 map。字面字段名请使用 map 显式读取")
     func jsonModels<T: Sendable>(keyPath: String? = nil, parser: @escaping @Sendable (JSON) -> T?) async throws -> [T] {
         try await awaitResponse { continuation in

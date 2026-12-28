@@ -2,16 +2,22 @@ import Alamofire
 import Foundation
 
 /// 决定 parameters 写到哪里。普通请求和单次流共享这些规则。
+/// Controls parameter placement for ordinary and single-stream requests.
 public enum CryoParameterEncoding: Sendable {
     /// GET、HEAD、DELETE 追加到 URL，其他方法使用 JSON 请求体。
+    /// Appends GET, HEAD and DELETE parameters to the URL and uses JSON for other methods.
     case automatic
     /// 强制追加到 URL，保留路径里已有的查询参数。
+    /// Appends parameters to the URL while preserving existing query items.
     case query
     /// 把参数编码为 JSON 请求体。模型使用 JSONEncoder，支持数组和自定义 CodingKeys。
+    /// Encodes a JSON body. Models use JSONEncoder and may encode arrays.
     case json
     /// 写入 application/x-www-form-urlencoded 表单，适合普通键值对。
+    /// Writes a URL-encoded form body.
     case form
     /// 自行编码请求。模型先转换为字段字典。闭包可抛错中止发送，不得改变目标源。
+    /// Encodes a field dictionary without changing the origin. Throwing prevents transmission.
     case custom(@Sendable (any URLRequestConvertible, Parameters?) throws -> URLRequest)
 
     private func resolved(for method: HTTPMethod) -> Self {

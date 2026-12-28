@@ -3,6 +3,7 @@ import Alamofire
 import Foundation
 
 /// 单个下载的磁盘交付和生命周期。暂停仅对本进程中的当前任务有效。
+/// Controls one download and its file delivery. Pausing is limited to the current process.
 public final class CryoDownloadResult: Sendable {
     /// 一次落盘的最终结果，重复读取不会再次移动文件。
     typealias Outcome = Result<URL, CryoFailure>
@@ -144,6 +145,10 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 注册主队列进度，范围 0 到 1。再次设置会替换原进度回调。
+    /// Replaces the main-queue progress callback. Values range from zero to one.
+    ///
+    /// - Parameter callback: 主队列进度回调。 Main-queue progress handler.
+    /// - Returns: 当前实例，可继续链式调用。 The same instance for chaining.
     @discardableResult public func progress(_ callback: @escaping @MainActor @Sendable (Double) -> Void) -> Self {
         request?.downloadProgress(queue: .main) { progress in
             MainActor.assumeIsolated { callback(progress.fractionCompleted) }
@@ -152,12 +157,15 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 暂停当前传输，不保存跨进程恢复信息。
+    /// Suspends the transfer without persisting resume data across launches.
     public func pause() { control?.pause() }
 
     /// 继续暂停的传输，已取消的任务不能恢复。
+    /// Continues a paused transfer. Cancelled downloads cannot resume.
     public func resume() { control?.resume() }
 
     /// 终止传输并保留目标目录里已有的文件，完成后调用无效。
+    /// Stops the transfer and preserves existing files. Has no effect after completion.
     public func cancel() {
         cancel(removing: nil)
     }
@@ -179,6 +187,12 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 等待落盘并在主队列返回本地文件或错误。
+    /// Delivers the saved file URL or an error on the main queue.
+    ///
+    /// - Parameters:
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前实例，可继续链式调用。 The same instance for chaining.
     @discardableResult public func file(success: @escaping @MainActor @Sendable (URL) -> Void,
                                         failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
         observe(UUID()) { outcome in
@@ -191,8 +205,10 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 等待文件落盘。最后一位等待者取消时终止下载。
-    /// - Returns: 已通过校验的本地 URL。
-    /// - Throws: HTTP、业务校验、写入或取消错误。
+    /// Waits for the saved file. Cancelling the last waiter stops the download.
+    ///
+    /// - Returns: 已通过校验的本地 URL。 The validated local file URL.
+    /// - Throws: HTTP、业务校验、写入或取消错误。 An HTTP, business validation, file or cancellation error.
     public func file() async throws -> URL {
         let id = UUID()
         let stream = AsyncThrowingStream<URL, Error> { continuation in

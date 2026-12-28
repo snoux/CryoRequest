@@ -6,7 +6,7 @@
 
 CryoRequest is a Swift networking library built on Alamofire. Define an endpoint, send a request and decode the response with async/await or callbacks. Configure business errors once per client and read multiple values from a single response.
 
-[Quick start](#quick-start) · [Parameters](#parameters) · [Reading values](#reading-values) · [Response rules](#response-rules) · [Endpoint overrides](#endpoint-overrides) · [Sharing and cancellation](#sharing-and-cancellation) · [Stubs](#stubs-and-field-conversion) · [Transfers](#uploads-and-downloads) · [SSE](#server-sent-events) · [Logging](#logging)
+[Quick start](#quick-start) · [Parameters](#parameters) · [Reading values](#reading-values) · [Response rules](#response-rules) · [Endpoint overrides](#endpoint-overrides) · [Sharing and cancellation](#sharing-and-cancellation) · [Stubs](#stubs-and-field-conversion) · [Transfers](#uploads-and-downloads) · [SSE](#server-sent-events) · [Logging](#logging) · [Framework comparison](#framework-comparison)
 
 ## Quick start
 
@@ -15,6 +15,16 @@ CryoRequest is a Swift networking library built on Alamofire. Define an endpoint
 In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/snoux/CryoRequest.git` and select **Branch → develop**. Add the **CryoRequest** product to your app target.
 
 Requires Swift 6.2+ and iOS 17+, macOS 14+, tvOS 17+ or watchOS 10+.
+
+**Which product do I need?** For all examples in this guide, add only the CryoRequest product. SwiftPM resolves Alamofire, SwiftyJSON and CryoCore automatically.
+
+| Task | Product | Import |
+| --- | --- | --- |
+| Send requests, validate responses and read JSON fields | CryoRequest | `import CryoRequest` |
+| Convert scalar values, parse decimals and dates, or read keyed decoding containers | CryoCore, included with CryoRequest | `import CryoRequest` |
+| Format amounts, calculate dates, convert units or work with colors and coordinates | CryoUtility | `import CryoUtility` |
+
+For the last row, add [CryoUtility](https://github.com/snoux/CryoUtility) using `https://github.com/snoux/CryoUtility.git`, select a compatible 3.x version and link the CryoUtility product. Both products share CryoCore.
 
 ### 2. Configure a client
 
@@ -216,7 +226,23 @@ func showProfile() async throws {
 
 In Debug, enabling stubs rejects unmatched ordinary requests unless `allowUnstubbedRequests` is true. In Release, enabling stubs blocks ordinary requests. Transfers and streams still use the network. Use `.error(.timedOut)` to test a timeout.
 
-Field helpers use literal keys. Use the IfPresent variants to distinguish missing or invalid fields from valid zero or false values. For standalone values and Decodable containers, convert explicitly.
+### Handling invalid fields
+
+Call `try await showProfile()` in a Debug build. The example prints `10086 18 128.88 true`. The preview client uses `memberRule` to extract `data`, so each helper reads a field of that object. A dot in a field name is literal.
+
+| Field | Valid input and result | Missing, null or invalid input |
+| --- | --- | --- |
+| `user_id` | `10086` becomes `"10086"` | `string` returns `""` |
+| `age` | `"18"` becomes `18` | The explicit fallback is `-1`. A valid zero stays zero. |
+| `balance` | `"128.88"` becomes a Decimal | `decimalIfPresent` returns nil. The guard rejects the profile and decoding fails. |
+| `is_vip` | Accepts true, false, 1, 0 and their string forms | `bool` returns false. Use `boolIfPresent` to distinguish failure from false. |
+| `created_at` | `1735689600` with `.seconds` represents midnight UTC on January 1, 2025 | `date` returns nil by default |
+
+Use the `IfPresent` variants for required fields. They return nil on conversion failure, including numeric overflow. Without an explicit fallback, numeric helpers (`int`, `int64`, `float`, `double`, `decimal`) return zero. A valid empty string, zero or false keeps its value.
+
+For money, send plain decimal strings with up to 38 significant digits. Exponents and trailing text are rejected. Conversion cannot recover precision already lost in a JSON number. For dates, select `.seconds`, `.milliseconds`, `.iso8601` or a custom format such as `.custom("yyyy-MM-dd")` (UTC by default).
+
+For standalone values, use `??` to choose a fallback. Here `invalid` is nil because the input includes a unit.
 
 ```swift
 // 转换失败时使用默认值。 Use a fallback when conversion fails.
@@ -244,7 +270,13 @@ struct ProfileSummary: Decodable, Sendable {
 
 ## Reading values
 
-Paths start at the extracted value. With the first response, `list.0.name` gives Mia. Array indices start at zero.
+Return to the [quick start](#quick-start) response for `GET /members`. The original list is at `data.list`. After checking that `code` is 0, `memberRule` extracts `data`, leaving this object.
+
+```json
+{"total":2,"list":[{"id":1,"name":"Mia"},{"id":2,"name":"Leo"}]}
+```
+
+Paths start at this object. Use `list` for both members and `list.0.name` for Mia. Array indices start at zero. If an endpoint [extracts the array directly](#extract-just-the-array), omit the path when reading the entire array.
 
 ```swift
 // 复用一次请求的结果。 Read the same response several times. Expect 2, Mia, 2.
@@ -578,5 +610,76 @@ func loadMemberPage(_ page: Int) async throws -> [Member] {
         .models(Member.self, keyPath: "list")
 }
 ```
+
+### Console examples
+
+Call `try await loadMemberPage(1)` for the successful response in [Quick start](#quick-start). For the failure case, suppose page 0 returns `{"code":4001,"message":"Invalid page","data":null}` with HTTP 200. The SDK prints Chinese labels. These excerpts use sample timings and IDs.
+
+**`.debug`** shows the query and raw response. Names can appear in logs even with headers hidden.
+
+```text
+🟢 请求成功 Members GET https://api.example.com/members HTTP 200 3ms
+参数编码 Query
+📤 查询参数
+{ "page" : "1" }
+📥 响应数据 application/json
+{
+  "code" : 0,
+  "data" : {
+    "list" : [{"id":1,"name":"Mia"},{"id":2,"name":"Leo"}],
+    "total" : 2
+  },
+  "message" : "OK"
+}
+```
+
+**`.info`** prints one line per request. Both responses have HTTP status 200. Only page 1 passes the business check.
+
+```text
+[CryoRequest] 🟢 请求成功 Members GET https://api.example.com/members HTTP 200 3ms
+[CryoRequest] 🟠 业务失败 Members GET https://api.example.com/members HTTP 200 1ms · 错误类型 business · 业务码 4001
+```
+
+**`.error`** skips successful requests and user cancellations. For page 0, look for the business code and the server message.
+
+```text
+🟠 业务失败 Members GET https://api.example.com/members HTTP 200 1ms
+参数编码 Query
+错误类型 business
+业务码 4001
+错误描述 Invalid page
+```
+
+**`.metadata`** hides the path, parameters, body and business result. The HTTP status alone cannot tell you which page failed.
+
+```text
+[CryoRequest 7AFDBC0C-01D9-4CB8-BA69-6851D12BC624] GET api.example.com HTTP 200 3ms
+[CryoRequest 2DE398CA-E9B2-4463-B16B-F8C291D589AC] GET api.example.com HTTP 200 1ms
+```
+
+**`.off`** disables SDK logging. The caller can still decode the result or catch the error.
+
+## Framework comparison
+
+| Alamofire wrapper | When it fits | What you configure |
+| --- | --- | --- |
+| CryoRequest | Several endpoints share a response format. Screens need different values from one response, transfer queues or reconnecting SSE. | Choose the model when reading a result. Requires Swift 6.2+ and iOS 17+ on iPhone. |
+| [Moya](https://github.com/Moya/Moya/blob/master/docs/Examples/Basic.md) | A team wants enum-based targets, plugins and sample responses for UI development. | Define the path, method and task for each target. Add shared business validation and handle repeated callbacks. |
+| [TRON](https://github.com/MLSDev/TRON) | Each request has predictable success and error models. Custom parsing and stubs are available. | Choose model types when defining the request. Adapt parsing for services with different error formats. |
+| [RxAlamofire](https://github.com/RxSwiftCommunity/RxAlamofire) | An RxSwift app combines search input, responses and transfer progress as observable sequences. | Manage subscription lifetimes and define endpoint organization and business checks. |
+
+### Where does the path start?
+
+For the members response, check `code == 0` even when HTTP returns 200. With Moya's [Response.map](https://github.com/Moya/Moya/blob/master/Sources/Moya/Response.swift), decoding from the full response uses `atKeyPath: "data.list"`. With CryoRequest, `memberRule` extracts `data` first. Read `list` and `total` from the [same result](#reading-values).
+
+### What if two screens load the same page?
+
+Both libraries send two requests by default. In Moya, enabling [trackInflights](https://github.com/Moya/Moya/blob/master/Sources/Moya/MoyaProvider%2BInternal.swift) on one provider coalesces matching endpoints while the first request is in flight. Both callers receive the result. In CryoRequest, set `.share` on the endpoint. One client can share matching prepared requests. Different signatures cause separate transfers. Each caller can cancel independently.
+
+### What if someone taps Submit twice?
+
+Moya's `trackInflights` and CryoRequest's `.share` can deliver the same result to both callers. To avoid triggering navigation twice, use `.reject` in CryoRequest. A matching second call fails with `kind == .duplicate` while the first continues.
+
+Keep the button disabled until the original submission finishes. For retries after a timeout, reuse the same order identifier and have the server enforce idempotency. See [Sharing and cancellation](#sharing-and-cancellation) for cases where requests run independently.
 
 [Changelog](CHANGELOG.md)

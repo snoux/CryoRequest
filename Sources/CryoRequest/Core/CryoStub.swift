@@ -3,6 +3,7 @@ import Alamofire
 import os
 
 /// 普通请求的模拟响应。仅在 Debug 构建显式开启后生效。
+/// A simulated ordinary response available only when explicitly enabled in Debug builds.
 public struct CryoStub: Sendable {
     /// HTTP 响应体或模拟的网络错误。
     fileprivate let payload: Result<Data, URLError>
@@ -12,11 +13,24 @@ public struct CryoStub: Sendable {
     let delay: Duration
 
     /// 返回原始 JSON 文本，默认 HTTP 200，无延迟。无效 JSON 仍走正常解析错误流程。
+    /// Simulates raw JSON with HTTP 200 and no delay by default. Invalid JSON follows normal parsing rules.
+    ///
+    /// - Parameters:
+    ///   - text: 模拟响应原文。 Raw simulated response text.
+    ///   - status: 模拟 HTTP 状态码。 Simulated HTTP status.
+    ///   - delay: 可取消的等待时间。 Cancellable delay before delivery.
+    /// - Returns: 模拟响应配置。 A stub to assign to an endpoint.
     public static func json(_ text: String, status: Int = 200, delay: Duration = .zero) -> Self {
         Self(payload: .success(Data(text.utf8)), status: status, delay: delay)
     }
 
     /// 模拟 URL 加载失败，例如 .timedOut。
+    /// Simulates a URL loading failure such as a timeout.
+    ///
+    /// - Parameters:
+    ///   - code: 模拟的网络错误码。 URL loading error to simulate.
+    ///   - delay: 可取消的等待时间。 Cancellable delay before delivery.
+    /// - Returns: 模拟响应配置。 A stub to assign to an endpoint.
     public static func error(_ code: URLError.Code, delay: Duration = .zero) -> Self {
         Self(payload: .failure(URLError(code)), status: 0, delay: delay)
     }

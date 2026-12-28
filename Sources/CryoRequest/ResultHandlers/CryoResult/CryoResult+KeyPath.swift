@@ -23,11 +23,13 @@ enum BusinessPath {
 
 public extension CryoResult {
     /// 校验业务成功后返回 extractData 的结果，或其中一个节点的 JSON 字节。
+    /// Delivers extracted bytes or the JSON encoding of a selected node after validation.
+    ///
     /// - Parameters:
-    ///   - keyPath: 相对提取结果的点分路径，如 list.0.name。nil 原样返回业务数据。
-    ///   - success: 收到 Data。选中字符串时包含 JSON 引号。
-    ///   - failure: HTTP、业务、路径或编码失败，缺失路径为 decoding。
-    /// - Returns: 当前请求，可继续注册其他回调。
+    ///   - keyPath: 相对提取结果的点分路径，如 list.0.name。nil 原样返回业务数据。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 收到 Data。选中字符串时包含 JSON 引号。 Receives the successful result on the main actor.
+    ///   - failure: HTTP、业务、路径或编码失败，缺失路径为 decoding。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前请求，可继续注册其他回调。 The same result for chaining additional readers.
     @discardableResult
     func data(keyPath: String? = nil, success: @escaping @MainActor @Sendable (Data) -> Void,
                        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -35,18 +37,23 @@ public extension CryoResult {
     }
 
     /// 返回提取后的业务字节，指定路径时返回选中节点的 JSON 编码。
-    /// - Parameter keyPath: 从 extractData 输出开始的点分路径，nil 保留原字节。
-    /// - Throws: 请求、业务或路径失败抛出 CryoFailure，取消时抛出 CancellationError。
+    /// Returns extracted bytes or a selected node encoded as JSON.
+    ///
+    /// - Parameter keyPath: 从 extractData 输出开始的点分路径，nil 保留原字节。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Throws: 请求、业务或路径失败抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 业务数据或选中节点的字节。 Extracted data or the selected node encoded as JSON.
     func data(keyPath: String? = nil) async throws -> Data {
         try await selectedAsync(keyPath) { $0 }
     }
 
     /// 从 extractData 的结果读取一个 JSON 节点。完整响应使用 fullJSON()。
+    /// Delivers JSON relative to the extracted root. Use `fullJSON()` for the envelope.
+    ///
     /// - Parameters:
-    ///   - keyPath: 业务路径，如 list.0，显式 nil 表示整个提取结果。
-    ///   - success: 选中的 JSON，支持对象、数组和标量。
-    ///   - failure: 请求或解析失败时收到的统一错误。
-    /// - Returns: 当前请求。
+    ///   - keyPath: 业务路径，如 list.0，显式 nil 表示整个提取结果。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 选中的 JSON，支持对象、数组和标量。 Receives the successful result on the main actor.
+    ///   - failure: 请求或解析失败时收到的统一错误。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前请求。 The same result for chaining additional readers.
     @discardableResult
     func json(keyPath: String? = nil, success: @escaping @MainActor @Sendable (JSON) -> Void,
                        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -54,19 +61,24 @@ public extension CryoResult {
     }
 
     /// 读取业务 JSON。完整响应使用 fullJSON()。
-    /// - Parameter keyPath: 从 extractData 输出开始的路径，显式 nil 表示整个业务结果。
-    /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。
+    /// Reads business JSON. Use `fullJSON()` for the envelope.
+    ///
+    /// - Parameter keyPath: 从 extractData 输出开始的路径，显式 nil 表示整个业务结果。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 选中的业务 JSON。 The selected business JSON value.
     func json(keyPath: String? = nil) async throws -> sending JSON {
         try await selectedAsync(keyPath) { try JSON(data: $0, options: .fragmentsAllowed) }
     }
 
     /// 校验业务成功后，从 extractData 输出中选取节点并解码为单个值。
+    /// Decodes one value from a selected node after business validation.
+    ///
     /// - Parameters:
-    ///   - type: 目标类型，需与选中节点的结构一致。
-    ///   - keyPath: 点分路径，数组下标从 0 开始。nil 表示提取结果本身。
-    ///   - success: 解码成功后收到的单个值。
-    ///   - failure: 请求、路径缺失或类型不匹配时收到的统一错误。
-    /// - Returns: 当前请求。
+    ///   - type: 目标类型，需与选中节点的结构一致。 Target type for the model or array elements.
+    ///   - keyPath: 点分路径，数组下标从 0 开始。nil 表示提取结果本身。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 解码成功后收到的单个值。 Receives the successful result on the main actor.
+    ///   - failure: 请求、路径缺失或类型不匹配时收到的统一错误。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前请求。 The same result for chaining additional readers.
     @discardableResult
     func model<T: Decodable & Sendable>(_ type: T.Type, keyPath: String? = nil, success: @escaping @MainActor @Sendable (T) -> Void,
                        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -74,22 +86,26 @@ public extension CryoResult {
     }
 
     /// 从业务数据中的指定节点解码单个值。路径缺失不会被当作空结果。
+    /// Decodes one value from business data. A missing path fails the read.
+    ///
     /// - Parameters:
-    ///   - type: 目标类型。
-    ///   - keyPath: 相对 extractData 结果的点分路径，nil 使用整个业务结果。
-    /// - Returns: 解码后的单个值。
-    /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对 extractData 结果的点分路径，nil 使用整个业务结果。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Returns: 解码后的单个值。 The decoded value.
+    /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     func model<T: Decodable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await selectedAsync(keyPath) { try JSONDecoder().decode(T.self, from: $0) }
     }
 
     /// 校验业务成功后，从 extractData 输出中选取节点并解码为数组。
+    /// Decodes an array from the selected node after business validation.
+    ///
     /// - Parameters:
-    ///   - type: 数组元素类型，需与选中节点的元素结构一致。
-    ///   - keyPath: 点分路径，数组下标从 0 开始。nil 表示提取结果本身。
-    ///   - success: 解码成功后收到的数组。
-    ///   - failure: 请求、路径缺失或类型不匹配时收到的统一错误。
-    /// - Returns: 当前请求。
+    ///   - type: 数组元素类型，需与选中节点的元素结构一致。 Target type for the model or array elements.
+    ///   - keyPath: 点分路径，数组下标从 0 开始。nil 表示提取结果本身。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 解码成功后收到的数组。 Receives the successful result on the main actor.
+    ///   - failure: 请求、路径缺失或类型不匹配时收到的统一错误。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前请求。 The same result for chaining additional readers.
     @discardableResult
     func models<T: Decodable & Sendable>(_ type: T.Type, keyPath: String? = nil, success: @escaping @MainActor @Sendable ([T]) -> Void,
                        failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -97,11 +113,13 @@ public extension CryoResult {
     }
 
     /// 从业务数据中的指定节点解码数组。路径缺失不会被当作空结果。
+    /// Decodes an array from business data. A missing path fails the read.
+    ///
     /// - Parameters:
-    ///   - type: 数组元素类型。
-    ///   - keyPath: 相对 extractData 结果的点分路径，nil 使用整个业务结果。
-    /// - Returns: 解码后的数组。
-    /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。
+    ///   - type: 数组元素类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对 extractData 结果的点分路径，nil 使用整个业务结果。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Returns: 解码后的数组。 The resulting array of models.
+    /// - Throws: 请求或解析失败抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     func models<T: Decodable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await selectedAsync(keyPath) { try JSONDecoder().decode([T].self, from: $0) }
     }
@@ -145,13 +163,23 @@ enum BusinessModel {
 
 public extension CryoResult {
     /// 校验 HTTP 和业务码后在后台转换业务 JSON。可选结果 nil 是成功值。
-    /// - Throws: 请求失败或转换抛错时抛出 CryoFailure，取消时抛出 CancellationError。
+    /// Transforms validated JSON in the background. An optional nil result is a success.
+    ///
+    /// - Parameter transform: 后台转换业务 JSON 的闭包。 Background transformation of business JSON.
+    /// - Throws: 请求失败或转换抛错时抛出 CryoFailure，取消时抛出 CancellationError。 A request, transformation or cancellation error.
+    /// - Returns: 转换结果，允许为可选值。 The transformed value, including a successful optional nil.
     func map<T: Sendable>(_ transform: @escaping @Sendable (JSON) throws -> T) async throws -> T {
         try await selectedAsync(nil) { try transform(JSON(data: $0, options: .fragmentsAllowed)) }
     }
 
     /// 在后台转换业务 JSON，在主队列交付结果。转换抛错只影响本次读取。
-    /// - Returns: 当前结果，可继续注册其他读取。
+    /// Transforms business JSON in the background and delivers on the main queue. Errors affect only this read.
+    ///
+    /// - Parameters:
+    ///   - transform: 后台转换业务 JSON 的闭包。 Background transformation of business JSON.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果，可继续注册其他读取。 The same result for chaining additional readers.
     @discardableResult
     func map<T: Sendable>(_ transform: @escaping @Sendable (JSON) throws -> T, success: @escaping @MainActor @Sendable (T) -> Void,
                 failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -160,7 +188,9 @@ public extension CryoResult {
     }
 
     /// 仅校验 HTTP 和业务成功条件，不提取 data。无正文 204 可使用 .raw 规则。
-    /// - Throws: 非成功 HTTP、业务失败或要求业务校验却缺少正文时抛错。
+    /// Checks HTTP and business success without extracting data. Use `.raw` for an empty 204 response.
+    ///
+    /// - Throws: 非成功 HTTP、业务失败或要求业务校验却缺少正文时抛错。 An HTTP or business failure, including a missing body required for validation.
     func success() async throws {
         try await awaitResponse { continuation in
             success({ continuation.yield(()) }, failure: { continuation.finish(throwing: $0) })
@@ -168,7 +198,12 @@ public extension CryoResult {
     }
 
     /// 仅确认操作结果，在主队列通知。业务数据缺失或为 null 不影响已通过的校验。
-    /// - Returns: 当前结果。
+    /// Reports validation on the main queue without requiring a data field.
+    ///
+    /// - Parameters:
+    ///   - completed: 校验成功时的回调。 Called after successful validation.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果。 The same result for chaining additional readers.
     @discardableResult
     func success(_ completed: @escaping @MainActor @Sendable () -> Void, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
         handleInterceptedResponse(completeData: true, transform: { _ in () },
@@ -178,13 +213,26 @@ public extension CryoResult {
     }
 
     /// 通过 init(json:) 严格读取单个值。路径相对于业务数据，支持点分字段与数组下标。
-    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。
+    /// Parses one model with `init(json:)` relative to the extracted root.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 解析后的值。 The decoded value.
     func model<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await selectedAsync(keyPath) { try BusinessModel.decode(T.self, json: JSON(data: $0, options: .fragmentsAllowed)) }
     }
 
     /// 通过 init(json:) 严格读取单个值。在后台解析，主队列交付成功或失败。
-    /// - Returns: 当前结果。
+    /// Parses one model in the background and delivers success or failure on the main queue.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果。 The same result for chaining additional readers.
     @discardableResult
     func model<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil,
                 success: @escaping @MainActor @Sendable (T) -> Void, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -193,13 +241,26 @@ public extension CryoResult {
     }
 
     /// 通过 init(json:) 严格读取数组，任一元素失败即报错。路径相对于业务数据，支持点分字段与数组下标。
-    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。
+    /// Parses every selected element with `init(json:)`. Any invalid element fails the array.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 解析后的数组。 The resulting array of models.
     func models<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await selectedAsync(keyPath) { try BusinessModel.array(T.self, data: $0) }
     }
 
     /// 通过 init(json:) 严格读取数组，任一元素失败即报错。在后台解析，主队列交付成功或失败。
-    /// - Returns: 当前结果。
+    /// Parses the entire array in the background and reports any invalid element on the main queue.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果。 The same result for chaining additional readers.
     @discardableResult
     func models<T: CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil,
                 success: @escaping @MainActor @Sendable ([T]) -> Void, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -208,13 +269,26 @@ public extension CryoResult {
     }
 
     /// 双协议模型优先使用 Decodable 解码单个值。路径相对于业务数据，支持点分字段与数组下标。
-    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。
+    /// Prefers Decodable for a model conforming to both protocols. Paths start at the extracted root.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 解析后的值。 The decoded value.
     func model<T: Decodable & CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> T {
         try await selectedAsync(keyPath) { try JSONDecoder().decode(T.self, from: $0) }
     }
 
     /// 双协议模型优先使用 Decodable 解码单个值。在后台解析，主队列交付成功或失败。
-    /// - Returns: 当前结果。
+    /// Prefers Decodable for dual conformance and delivers the result on the main queue.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果。 The same result for chaining additional readers.
     @discardableResult
     func model<T: Decodable & CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil,
                 success: @escaping @MainActor @Sendable (T) -> Void, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {
@@ -223,13 +297,26 @@ public extension CryoResult {
     }
 
     /// 双协议模型优先使用 Decodable 解码数组，任一元素失败即报错。路径相对于业务数据，支持点分字段与数组下标。
-    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。
+    /// Prefers Decodable for dual conformance. Any invalid element fails the entire array.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    /// - Throws: 请求、路径或模型转换失败时抛出 CryoFailure。 A request or decoding failure, or a cancellation error.
+    /// - Returns: 解析后的数组。 The resulting array of models.
     func models<T: Decodable & CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil) async throws -> [T] {
         try await selectedAsync(keyPath) { try JSONDecoder().decode([T].self, from: $0) }
     }
 
     /// 双协议模型优先使用 Decodable 解码数组，任一元素失败即报错。在后台解析，主队列交付成功或失败。
-    /// - Returns: 当前结果。
+    /// Decodes the entire array with Decodable and delivers success or failure on the main queue.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - keyPath: 相对于业务根节点的点分路径，数组从 0 开始，nil 选择根节点。 Dot-separated path relative to extracted data. Nil selects the root. Arrays start at zero.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果。 The same result for chaining additional readers.
     @discardableResult
     func models<T: Decodable & CryoJSONParseable & Sendable>(_ type: T.Type, keyPath: String? = nil,
                 success: @escaping @MainActor @Sendable ([T]) -> Void, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void = { _ in }) -> Self {

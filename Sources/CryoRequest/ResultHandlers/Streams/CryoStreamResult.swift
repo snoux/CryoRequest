@@ -5,7 +5,8 @@ import os
 
 // MARK: - 流式请求结果对象
 
-/// CryoStreamResult
+/// 单次流式请求的响应读取入口。
+/// Provides readers for one streaming response.
 ///
 /// 封装 Alamofire DataStreamRequest，提供多种流式数据消费接口：
 /// - 支持原始数据块、SwiftyJSON、Decodable、SSE、自动模型判定等异步流
@@ -18,6 +19,7 @@ import os
 /// ```
 public final class CryoStreamResult: Sendable {
     /// 底层 Alamofire DataStreamRequest
+    /// The underlying Alamofire stream request.
     public let request: DataStreamRequest
 
     private let session: Session
@@ -26,10 +28,12 @@ public final class CryoStreamResult: Sendable {
     private let started = ProcessInfo.processInfo.systemUptime
 
     /// 创建单次流结果。
+    /// Wraps a single streaming request.
+    ///
     /// - Parameters:
-    ///   - request: 已创建的 Alamofire 流请求。
-    ///   - session: 请求所属会话，保持至传输结束。
-    ///   - logging: 调试日志设置，DEBUG 默认详细输出，Release 不输出。
+    ///   - request: 已创建的 Alamofire 流请求。 The underlying stream request.
+    ///   - session: 请求所属会话，保持至传输结束。 Alamofire session used for transport.
+    ///   - logging: 调试日志设置，DEBUG 默认详细输出，Release 不输出。 Logging configuration for this operation.
     public init(request: DataStreamRequest, session: Session = .default, logging: CryoLogConfiguration = .init()) {
         self.request = request
         self.session = session
@@ -38,6 +42,7 @@ public final class CryoStreamResult: Sendable {
     }
 
     /// 主动取消底层传输，影响当前请求的全部消费者。
+    /// Cancels the underlying transfer for all readers.
     public func cancel() { request.cancel() }
 
     private func observe(_ config: CryoLogConfiguration) {
@@ -51,7 +56,9 @@ public final class CryoStreamResult: Sendable {
     }
 
     /// 启用脱敏调试日志。仅 DEBUG 输出元数据，不记录原始数据块和 cURL。
-    /// - Returns: 当前流式请求。
+    /// Enables redacted Debug metadata without raw chunks or cURL commands.
+    ///
+    /// - Returns: 当前流式请求。 The same instance for chaining.
     @discardableResult
     public func enableDebugLogging() -> Self {
         if logging.level == .off {
@@ -112,16 +119,26 @@ public final class CryoStreamResult: Sendable {
     }
 
     /// 返回原始网络块，无消息边界保证。
+    /// Streams raw network chunks that may split messages.
+    ///
+    /// - Returns: 原始数据块序列。 A stream of raw network chunks.
     public func dataStream() -> AsyncThrowingStream<Data, Error> {
         stream(.raw) { bytes, _ in bytes }
     }
 
     /// 根据 Content-Type 解码 SSE、完整 JSON 或逐行 JSON。
+    /// Reads SSE, complete JSON or line-delimited JSON according to Content-Type.
+    ///
+    /// - Returns: 解析后的 JSON 序列。 A stream of parsed JSON records.
     public func jsonStream() -> AsyncThrowingStream<JSON, Error> {
         stream(.auto) { bytes, _ in try JSON(data: bytes) }
     }
 
     /// 按响应格式分帧，并转换为指定的 CryoJSONParseable 类型。
+    /// Frames records by response format and parses them into custom models.
+    ///
+    /// - Parameter type: 目标类型。 Target type for the model or array elements.
+    /// - Returns: 模型序列，转换失败时终止。 A stream of models that terminates on conversion failure.
     public func modelStream<T: CryoJSONParseable & Sendable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         stream(.auto) { bytes, _ in try Self.model(type, bytes) }
     }
@@ -134,49 +151,80 @@ public final class CryoStreamResult: Sendable {
     }
 
     /// 解码 SSE、完整 JSON 或逐行 JSON。未知类型按逐行 JSON 处理。
+    /// Decodes SSE or JSON records. Unknown content types use line-delimited JSON.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - decoder: 用于读取数据的解码器。 Decoder for each JSON payload.
+    /// - Returns: 模型序列，转换失败时终止。 A stream of models that terminates on conversion failure.
     public func decodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         stream(.auto) { bytes, _ in try decoder.decode(type, from: bytes) }
     }
 
     /// 强制按 LF 或 CRLF 分隔 JSON，正常结束时解析末尾无换行的记录。
+    /// Splits JSON on LF or CRLF and decodes a final unterminated record at normal EOF.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - decoder: 用于读取数据的解码器。 Decoder for each JSON payload.
+    /// - Returns: 模型序列，转换失败时终止。 A stream of models that terminates on conversion failure.
     public func lineDelimitedDecodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         stream(.lines) { bytes, _ in try decoder.decode(type, from: bytes) }
     }
 
     /// 消费单次 SSE 响应。忽略心跳，合并多行 data，丢弃未结束的事件块。
-    /// - Returns: 按服务器顺序交付的消息文本流。超限或网络失败时抛出错误。
-    /// - Note: 需要事件类型、游标与自动重连时使用 ``CryoSSEClient``。
+    /// Reads one SSE connection, ignores heartbeats, joins data lines and discards incomplete events.
+    ///
+    /// - Returns: 按服务器顺序交付的消息文本流。超限或网络失败时抛出错误。 Event text in delivery order. Network and size-limit errors terminate the stream.
+    /// - Note: 需要事件类型、游标与自动重连时使用 ``CryoSSEClient``。 Use `CryoSSEClient` for event types, cursors and automatic reconnection.
     public func sseStream() -> AsyncThrowingStream<String, Error> {
         stream(.sse) { bytes, _ in String(decoding: bytes, as: UTF8.self) }
     }
 
     /// 将每个完整 SSE 事件的 data 转换为模型。
-    /// - Parameter type: 目标模型类型。
-    /// - Returns: 单次订阅的模型流，转换失败时终止。
+    /// Parses each complete SSE data payload into a custom model.
+    ///
+    /// - Parameter type: 目标模型类型。 Target type for the model or array elements.
+    /// - Returns: 单次订阅的模型流，转换失败时终止。 A stream of models that terminates on conversion failure.
     public func sseModelStream<T: CryoJSONParseable & Sendable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         stream(.sse) { bytes, _ in try Self.model(type, bytes) }
     }
 
     /// 使用 JSONDecoder 解析每条完整 SSE 消息。
+    /// Decodes each complete SSE message with JSONDecoder.
+    ///
     /// - Parameters:
-    ///   - type: 目标模型类型。
-    ///   - decoder: 解码器，默认使用新的 JSONDecoder。
-    /// - Returns: 单次订阅的模型流，解码失败时终止。
+    ///   - type: 目标模型类型。 Target type for the model or array elements.
+    ///   - decoder: 解码器，默认使用新的 JSONDecoder。 Decoder for each JSON payload.
+    /// - Returns: 单次订阅的模型流，解码失败时终止。 A stream of models that terminates on conversion failure.
     public func sseDecodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         stream(.sse) { bytes, _ in try decoder.decode(type, from: bytes) }
     }
 
     /// 收到数据后根据实际 MIME 类型选择分帧方式。
+    /// Selects framing from the received MIME type before decoding.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - decoder: 用于读取数据的解码器。 Decoder for each JSON payload.
+    /// - Returns: 模型序列，转换失败时终止。 A stream of models that terminates on conversion failure.
     public func autoDecodableStream<T: Decodable & Sendable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) -> AsyncThrowingStream<T, Error> {
         decodableStream(type, decoder: decoder)
     }
 
     /// 收到数据后根据实际 MIME 类型选择分帧方式。
+    /// Selects framing from the received MIME type before custom parsing.
+    ///
+    /// - Parameter type: 目标类型。 Target type for the model or array elements.
+    /// - Returns: 模型序列，转换失败时终止。 A stream of models that terminates on conversion failure.
     public func autoModelStream<T: CryoJSONParseable & Sendable>(_ type: T.Type) -> AsyncThrowingStream<T, Error> {
         modelStream(type)
     }
 
     /// 返回完整 SSE 文本、JSON 记录或未识别格式的原始数据块。
+    /// Yields complete SSE text, JSON records or raw chunks for unknown formats.
+    ///
+    /// - Returns: 按格式区分的数据项序列。 A stream of typed payloads.
     public func asStreamDataItems() -> AsyncThrowingStream<CryoStreamDataItem, Error> {
         stream(.items) { data, format in
             switch format {
@@ -246,44 +294,62 @@ private struct StreamFrames: Sendable {
 
 // MARK: - 通用流式数据项
 
-/// CryoStreamDataItem
+/// 数据流交付的内容或错误。
+/// One typed stream payload or failure.
 ///
 /// 封装流式数据块：支持原始Data、SwiftyJSON、模型、SSE事件、错误等类型的统一包装
 public enum CryoStreamDataItem {
+    /// 原始数据块。
+    /// A raw chunk of bytes.
     case data(Data)
+    /// 解析后的 JSON 值。
+    /// A parsed JSON value.
     case json(JSON)
+    /// 由自定义 JSON 初始化器创建的模型。
+    /// A model created by a custom JSON initializer.
     case model(any CryoJSONParseable)
+    /// 通过 Decodable 解码的值。
+    /// A value decoded through Decodable.
     case decodable(any Decodable)
     /// 单个完整 SSE 消息的 data 文本，多行用 LF 连接。
+    /// The data lines of a complete SSE event joined with LF.
     case sseEvent(String)
+    /// 消费数据流时收到的错误。
+    /// An error received while consuming the stream.
     case error(Error)
 
     /// 获取 Data 值
+    /// Returns the bytes for a data item, otherwise nil.
     public var dataValue: Data? {
         if case .data(let data) = self { return data }
         return nil
     }
     /// 获取 JSON 值
+    /// Returns the JSON payload for a JSON item, otherwise nil.
     public var jsonValue: JSON? {
         if case .json(let json) = self { return json }
         return nil
     }
     /// 获取模型值
+    /// Returns the custom model if its type matches.
     public var modelValue: (any CryoJSONParseable)? {
         if case .model(let model) = self { return model }
         return nil
     }
     /// 获取 Decodable 值
+    /// Returns the decoded value if its type matches.
     public var decodableValue: (any Decodable)? {
         if case .decodable(let model) = self { return model }
         return nil
     }
     /// 获取 SSE 字符串
+    /// Returns SSE text for an event item, otherwise nil.
     public var sseValue: String? {
         if case .sseEvent(let event) = self { return event }
         return nil
     }
     /// 获取错误
+    /// Returns the associated error for a failure item, otherwise nil.
     public var errorValue: Error? {
         if case .error(let error) = self { return error }
         return nil
@@ -292,45 +358,63 @@ public enum CryoStreamDataItem {
 
 // MARK: - 控制管理
 
-/// CryoStreamController
+/// 管理单个活跃订阅的流式控制器。
+/// Controls a single active stream consumer.
 ///
 /// 用于管理和控制流式请求的控制器，支持随时启动、停止流消费任务。
 /// 控制器及消费回调位于主执行器，分帧和解码仍在每个订阅的后台串行队列执行。
 @MainActor
 public final class CryoStreamController {
     /// 关联的 CryoStreamResult
+    /// The stream result managed by this controller.
     public let streamResult: CryoStreamResult
     private var task: Task<Void, Never>?
     private var generation = UUID()
 
     /// 当前是否有消费任务。并发调用启动方法只保留第一个订阅。
+    /// Whether a consumer is active. Concurrent starts keep only the first subscription.
     public var isActive: Bool {
         return task != nil
     }
 
     /// 初始化控制器。
-    /// - Parameter streamResult: 控制器消费的单次请求。
+    /// Creates a controller for the supplied stream.
+    ///
+    /// - Parameter streamResult: 控制器消费的单次请求。 Single streaming request to consume.
     public init(streamResult: CryoStreamResult) { self.streamResult = streamResult }
 
     deinit { task?.cancel() }
 
     /// 启动原始数据消费，回调返回 false 时停止消费。
+    /// Consumes raw chunks until the callback returns false.
+    ///
+    /// - Parameter onData: 返回 false 停止消费数据块。 Return false to stop reading chunks.
     public func startDataStream(onData: @escaping @MainActor @Sendable (Data) -> Bool) {
         start({ $0.dataStream() }, receive: onData)
     }
 
     /// 启动 JSON 消费，回调返回 false 时停止消费。
+    /// Consumes JSON records until the callback returns false.
+    ///
+    /// - Parameter onJSON: 返回 false 停止消费 JSON。 Return false to stop reading JSON.
     public func startJSONStream(onJSON: @escaping @MainActor @Sendable (JSON) -> Bool) {
         start({ $0.jsonStream() }, receive: onJSON)
     }
 
     /// 启动模型消费，回调返回 false 时停止消费。
+    /// Consumes decoded models until the callback returns false.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - onModel: 返回 false 停止消费模型。 Return false to stop reading models.
     public func startDecodableStream<T: Decodable & Sendable>(_ type: T.Type, onModel: @escaping @MainActor @Sendable (T) -> Bool) {
         start({ $0.decodableStream(type) }, receive: onModel)
     }
 
     /// 启动单次 SSE 消费，没有自动重连。
-    /// - Parameter onEvent: 每次接收一个完整事件的 data，返回 false 停止消费。
+    /// Consumes a single SSE connection without automatic reconnection.
+    ///
+    /// - Parameter onEvent: 每次接收一个完整事件的 data，返回 false 停止消费。 Receives complete event text. Return false to stop.
     public func startSSEStream(onEvent: @escaping @MainActor @Sendable (String) -> Bool) {
         start({ $0.sseStream() }, receive: onEvent)
     }
@@ -358,6 +442,7 @@ public final class CryoStreamController {
     }
 
     /// 停止当前订阅，最后一位消费者离开时取消网络请求。
+    /// Stops this subscription. The last departing consumer cancels the network request.
     public func stop() {
         let current = task
         task = nil

@@ -4,17 +4,23 @@ import Foundation
 import SwiftyJSON
 
 /// 客户端文件任务的配置错误。不会把令牌、签名或文件内容写入错误文本。
+/// A transfer configuration error that omits tokens, signatures and file contents.
 public enum CryoTransferError: LocalizedError, Sendable {
     /// 方法、编码、表单字段或本地文件名不符合传输要求。
+    /// An unsupported method, encoding, form field or local filename.
     case invalidConfiguration
     /// 当前客户端已经有同名但配置不兼容的队列。
+    /// The client already has an incompatible queue with this identifier.
     case conflictingManager
     /// 自定义凭证管理器无法提供可校验的账号边界。
+    /// The credential provider cannot establish a verifiable account identity.
     case unknownAccount
     /// 任务入队后发生登录、登出或账号切换。
+    /// The login changed after this task was enqueued.
     case accountChanged
 
     /// 给调用者的配置或账号错误说明。
+    /// A description of the configuration or account error.
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: return "请检查文件传输的地址、方法、编码、文件和表单参数"
@@ -85,26 +91,30 @@ enum MultipartUpload {
 
 public extension CryoRequest {
     /// 上传一个本地文件或 Data。使用 POST、PUT 或 PATCH 与自动编码，单次请求头覆盖客户端设置。
+    /// Uploads one file or data buffer using POST, PUT or PATCH with automatic encoding.
+    ///
     /// - Parameters:
-    ///   - endpoint: 使用自动编码的 POST、PUT 或 PATCH 接口。
-    ///   - file: 本地文件或内存数据。
-    ///   - query: 签名前追加到 URL，同名项保留。
-    ///   - parameters: 与文件一同提交的 multipart 文本字段。
-    ///   - headers: 单次请求头，覆盖同名默认值。
-    /// - Returns: 可取消的结果。进度和模型读取与普通请求一致，解析失败不会重传。
+    ///   - endpoint: 使用自动编码的 POST、PUT 或 PATCH 接口。 A POST, PUT or PATCH endpoint with automatic encoding.
+    ///   - file: 本地文件或内存数据。 Local file or data buffer to upload.
+    ///   - query: 签名前追加到 URL，同名项保留。 URL items appended before signing. Duplicate names are preserved.
+    ///   - parameters: 与文件一同提交的 multipart 文本字段。 Multipart text fields sent with the files.
+    ///   - headers: 单次请求头，覆盖同名默认值。 Request headers that override matching defaults.
+    /// - Returns: 可取消的结果。进度和模型读取与普通请求一致，解析失败不会重传。 A cancellable result. Decoding failures do not repeat the upload.
     func upload(_ endpoint: CryoEndpoint, file: CryoUploadFile, query: CryoParameters? = nil, parameters: [String: String] = [:],
                 headers: [HTTPHeader] = []) -> CryoResult {
         upload(endpoint, files: [file], query: query, parameters: parameters, headers: headers)
     }
 
     /// 一次 multipart 提交多个文件及文本字段。编码器负责 Content-Type 和 boundary。
+    /// Sends multiple files and text fields in one multipart request. The encoder sets Content-Type.
+    ///
     /// - Parameters:
-    ///   - endpoint: 使用自动编码的 POST、PUT 或 PATCH 接口。
-    ///   - files: 同一表单中的文件列表，不能为空。
-    ///   - query: 签名前追加到 URL，同名项保留。
-    ///   - parameters: 与文件一同提交的 multipart 文本字段。
-    ///   - headers: 单次请求头，覆盖同名默认值。
-    /// - Returns: 一个共享表单的请求结果。空文件列表或配置错误在读取时报告。
+    ///   - endpoint: 使用自动编码的 POST、PUT 或 PATCH 接口。 A POST, PUT or PATCH endpoint with automatic encoding.
+    ///   - files: 同一表单中的文件列表，不能为空。 Files submitted in a single multipart form.
+    ///   - query: 签名前追加到 URL，同名项保留。 URL items appended before signing. Duplicate names are preserved.
+    ///   - parameters: 与文件一同提交的 multipart 文本字段。 Multipart text fields sent with the files.
+    ///   - headers: 单次请求头，覆盖同名默认值。 Request headers that override matching defaults.
+    /// - Returns: 一个共享表单的请求结果。空文件列表或配置错误在读取时报告。 A cancellable result. Decoding failures do not repeat the upload.
     func upload(_ endpoint: CryoEndpoint, files: [CryoUploadFile], query: CryoParameters? = nil, parameters: [String: String] = [:],
                 headers: [HTTPHeader] = []) -> CryoResult {
         let config = getConfiguration()
@@ -120,7 +130,15 @@ public extension CryoRequest {
     }
 
     /// 下载完整 URL。跨源时不继承客户端默认请求头、凭证或请求预处理器。
-    /// - Returns: 可暂停、恢复和取消的下载结果。
+    /// Downloads an absolute URL. Cross-origin requests omit inherited headers, credentials and adapters.
+    ///
+    /// - Parameters:
+    ///   - url: 完整下载地址。 Absolute download URL.
+    ///   - fileName: 缓存目录中的文件名。 Cache filename. Omit when passing a destination URL.
+    ///   - destination: 完整本地文件地址。 Full local file URL. Omit when specifying a cache filename.
+    ///   - headers: 单次请求头。 Request headers that override matching defaults.
+    ///   - validateJSON: 是否对 JSON 响应执行业务校验。 Enable business validation for JSON download responses.
+    /// - Returns: 可暂停、恢复和取消的下载结果。 A download handle for pausing, resuming or cancelling.
     func download(_ url: URL, fileName: String? = nil, destination: URL? = nil,
                   headers: [HTTPHeader] = [], validateJSON: Bool = false) -> CryoDownloadResult {
         download(.init(path: url.absoluteString, useBaseURL: false, method: .get), headers: headers,
@@ -128,14 +146,16 @@ public extension CryoRequest {
     }
 
     /// 下载 GET 接口。仅接受自动或查询编码，不覆盖已有文件。
+    /// Downloads a GET endpoint with automatic or query encoding. Existing files are preserved.
+    ///
     /// - Parameters:
-    ///   - endpoint: 文件接口，须指定 .get。
-    ///   - parameters: 追加到现有 URL 的查询参数。
-    ///   - headers: 接口级请求头，优先于默认值。
-    ///   - fileName: 缓存目录中的单个文件名，默认使用路径最后一段。
-    ///   - destination: 完整本地目标 URL，不能与 fileName 同时使用。
-    ///   - validateJSON: 仅在服务约定 JSON 表示业务结果时启用，对 JSON 响应执行业务校验。
-    /// - Returns: 下载结果。默认存入 Caches/CryoRequest，系统可回收。
+    ///   - endpoint: 文件接口，须指定 .get。 A GET endpoint for the file.
+    ///   - parameters: 追加到现有 URL 的查询参数。 Query items appended to the URL.
+    ///   - headers: 接口级请求头，优先于默认值。 Request headers that override matching defaults.
+    ///   - fileName: 缓存目录中的单个文件名，默认使用路径最后一段。 Cache filename. Omit when passing a destination URL.
+    ///   - destination: 完整本地目标 URL，不能与 fileName 同时使用。 Full local file URL. Omit when specifying a cache filename.
+    ///   - validateJSON: 仅在服务约定 JSON 表示业务结果时启用，对 JSON 响应执行业务校验。 Enable business validation for JSON download responses.
+    /// - Returns: 下载结果。默认存入 Caches/CryoRequest，系统可回收。 A download handle for pausing, resuming or cancelling.
     func download(_ endpoint: CryoEndpoint, parameters: CryoParameters? = nil, headers: [HTTPHeader] = [],
                   fileName: String? = nil, destination: URL? = nil, validateJSON: Bool = false) -> CryoDownloadResult {
         CryoDownloadResult(endpoint, config: getConfiguration(), parameters: parameters, headers: headers,

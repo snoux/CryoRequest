@@ -2,12 +2,16 @@ import os
 import Foundation
 
 /// 一个由空行结束的 SSE 消息。data 保留原始文本，多行以 LF 连接。
+/// An SSE message terminated by a blank line. Data lines retain their text and are joined with LF.
 public struct CryoSSEEvent: Equatable, Sendable {
     /// 最近一次有效 id，可能继承自之前的事件。空 id 会清除游标。
+    /// Latest valid cursor, possibly inherited. An empty ID clears it.
     public let id: String?
     /// 未指定事件类型时为 message。
+    /// Event type, defaulting to `message`.
     public let event: String
     /// 各 data 行用 LF 拼接后的内容，允许为空，不包含末尾分隔符。
+    /// Data lines joined with LF, without the final separator. May be empty.
     public let data: String
 }
 

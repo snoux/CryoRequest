@@ -2,31 +2,40 @@ import os
 import Foundation
 
 /// 应用认证状态。
+/// The application's authentication state.
 public enum CryoAuthenticationState: String, Sendable {
     /// 当前持有有效登录会话。
+    /// A login session is active.
     case authenticated
 
     /// 已开始处理退出，后续并发登录失效事件不应再次执行退出操作。
+    /// Logout is in progress. Concurrent expiration events must not start it again.
     case loggingOut
 
     /// 当前没有有效登录会话。
+    /// No active login exists.
     case unauthenticated
 }
 
 /// 请求发出时的认证会话快照。
+/// Authentication state captured for a request.
 public struct CryoAuthenticationSnapshot: Sendable {
     /// 请求发出时的认证状态。
+    /// Authentication state at dispatch.
     public let state: CryoAuthenticationState
 
     /// 当前认证会话的唯一 revision。
+    /// Unique revision of the current login.
     ///
     /// revision 只用于相等性比较，不表示大小或先后顺序。登录、退出或切换账号后会生成新的 UUID。
     public let revision: UUID
 
     /// 创建认证会话快照。
+    /// Captures authentication state and revision together.
+    ///
     /// - Parameters:
-    ///   - state: 当前认证状态。
-    ///   - revision: 当前认证会话唯一 revision。
+    ///   - state: 当前认证状态。 Authentication state at capture.
+    ///   - revision: 当前认证会话唯一 revision。 Identifier of the current login.
     public init(state: CryoAuthenticationState, revision: UUID) {
         self.state = state
         self.revision = revision
@@ -34,52 +43,66 @@ public struct CryoAuthenticationSnapshot: Sendable {
 }
 
 /// 认证会话状态管理协议。
+/// Coordinates authentication changes across requests.
 ///
 /// 用户可实现该协议接入自己的账号系统与持久化方案；框架默认实现只维护运行期状态，
 /// 不强制使用 Keychain、UserDefaults 或数据库。
 public protocol CryoAuthenticationSessionManaging: Sendable {
     /// 获取当前认证状态与 revision 快照。
+    /// Returns current authentication state and revision.
+    ///
+    /// - Returns: 认证状态与版本快照。 A snapshot of login state and revision.
     func snapshot() async -> CryoAuthenticationSnapshot
 
     /// 当前请求 revision 仍属于现有登录会话时，原子切换到退出中。
-    /// - Parameter expectedRevision: 请求发出时记录的会话 revision；为 `nil` 时只检查登录状态。
-    /// - Returns: 当前调用是否获得执行退出操作的权限。
+    /// Atomically begins logout only if the request still belongs to this login.
+    ///
+    /// - Parameter expectedRevision: 请求发出时记录的会话 revision；为 `nil` 时只检查登录状态。 Revision that must still match before logout.
+    /// - Returns: 当前调用是否获得执行退出操作的权限。 True if this caller claimed logout.
     func beginLogoutIfCurrent(expectedRevision: UUID?) async -> Bool
 
     /// 登录成功后切换到已登录状态，并生成新的会话 revision。
+    /// Marks a new login and rotates the revision.
     func markAuthenticated() async
 
     /// 退出完成后切换到未登录状态，并生成新的会话 revision。
+    /// Completes logout and rotates the revision.
     func markLoggedOut() async
 }
 
 public extension CryoAuthenticationSessionManaging {
     /// 当前失败仍属于现有登录会话时，原子切换到退出中。
+    /// Claims logout only for a failure belonging to the current login.
     ///
     /// 这是 ``beginLogoutIfCurrent(expectedRevision:)`` 的便捷封装，会自动使用
     /// ``CryoFailure/authenticationRevision``，适合在 `handleFailure` 中直接调用。
-    /// - Parameter failure: 当前请求产生的统一失败信息。
-    /// - Returns: 当前调用是否获得执行退出操作的权限。
+    /// - Parameter failure: 当前请求产生的统一失败信息。 The request failure whose login revision must still match.
+    /// - Returns: 当前调用是否获得执行退出操作的权限。 True if this caller claimed logout.
     func beginLogoutIfCurrent(for failure: CryoFailure) async -> Bool {
         await beginLogoutIfCurrent(expectedRevision: failure.authenticationRevision)
     }
 }
 
 /// 线程安全的默认认证会话状态管理器。
+/// An actor that serializes authentication state changes.
 ///
 /// 该实现通过 Actor 保证 revision 比较和状态切换为原子操作。Token 的持久化仍由用户自己的
 /// `CryoTokenManaging` 或账号系统负责。
 public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionManaging {
     /// 当前认证状态。
+    /// Current authentication state.
     public private(set) var state: CryoAuthenticationState
 
     /// 当前认证会话的唯一 revision。
+    /// Unique revision of the current login.
     public private(set) var revision: UUID
 
     /// 创建默认认证会话状态管理器。
+    /// Creates a manager with the specified initial state and revision.
+    ///
     /// - Parameters:
-    ///   - initialState: App 启动时根据持久化 Token 或账号状态恢复的初始状态。
-    ///   - initialRevision: 初始会话 revision，默认自动生成 UUID。
+    ///   - initialState: App 启动时根据持久化 Token 或账号状态恢复的初始状态。 Starting authentication state.
+    ///   - initialRevision: 初始会话 revision，默认自动生成 UUID。 Revision assigned to the initial session.
     public init(
         initialState: CryoAuthenticationState = .unauthenticated,
         initialRevision: UUID = UUID()
@@ -89,11 +112,12 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
     }
 
     /// 根据当前是否已登录创建默认认证会话状态管理器。
+    /// Selects the initial state from the supplied login flag.
     ///
     /// 适合 App 启动时可以同步判断本地是否存在 Token 或账号信息的场景。
     /// - Parameters:
-    ///   - isAuthenticated: 当前是否已登录。
-    ///   - initialRevision: 初始会话 revision，默认自动生成 UUID。
+    ///   - isAuthenticated: 当前是否已登录。 Whether a login is already active.
+    ///   - initialRevision: 初始会话 revision，默认自动生成 UUID。 Revision assigned to the initial session.
     public init(
         isAuthenticated: Bool,
         initialRevision: UUID = UUID()
@@ -103,8 +127,10 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
     }
 
     /// 根据 Token 管理器中的持久化结果恢复默认认证状态管理器。
-    /// - Parameter tokenManager: 用户配置的 Token 管理器。
-    /// - Returns: 有 Token 时初始为已登录，否则初始为未登录的状态管理器。
+    /// Restores authentication state from the token manager.
+    ///
+    /// - Parameter tokenManager: 用户配置的 Token 管理器。 Credential source used to access tokens.
+    /// - Returns: 有 Token 时初始为已登录，否则初始为未登录的状态管理器。 A manager initialized from the presence of a stored token.
     public static func restore(
         using tokenManager: CryoTokenManaging
     ) async -> CryoDefaultAuthenticationSessionManager {
@@ -115,11 +141,18 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
     }
 
     /// 获取当前认证状态与 revision 快照。
+    /// Returns the current state and revision together.
+    ///
+    /// - Returns: 认证状态与版本快照。 A snapshot of login state and revision.
     public func snapshot() -> CryoAuthenticationSnapshot {
         CryoAuthenticationSnapshot(state: state, revision: revision)
     }
 
     /// 当前 revision 匹配且处于已登录状态时，原子切换到退出中。
+    /// Begins logout only when authenticated and the expected revision matches.
+    ///
+    /// - Parameter expectedRevision: 需要匹配的登录版本。 Revision that must still match before logout.
+    /// - Returns: 是否取得退出执行权。 True if this caller claimed logout.
     public func beginLogoutIfCurrent(expectedRevision: UUID?) -> Bool {
         if let expectedRevision, expectedRevision != revision {
             return false
@@ -132,12 +165,14 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
     }
 
     /// 登录成功后切换到已登录状态，并生成新的会话 revision。
+    /// Marks a new login and rotates the revision.
     public func markAuthenticated() {
         revision = UUID()
         state = .authenticated
     }
 
     /// 退出完成后切换到未登录状态，并生成新的会话 revision。
+    /// Completes logout and rotates the revision.
     public func markLoggedOut() {
         revision = UUID()
         state = .unauthenticated
@@ -186,7 +221,9 @@ final class RequestAuthenticationContext: Sendable {
 }
 
 /// 为拦截器提供可选认证会话状态管理器。
+/// Exposes an optional authentication state manager to interceptors.
 public protocol CryoAuthenticationSessionProviding: Sendable {
     /// 当前拦截器使用的认证会话状态管理器。
+    /// The state manager used by this interceptor, if any.
     var authenticationSession: CryoAuthenticationSessionManaging? { get }
 }

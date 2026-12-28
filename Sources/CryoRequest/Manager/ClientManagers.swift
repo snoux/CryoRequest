@@ -60,7 +60,13 @@ struct QueueConfiguration: Sendable {
 
 public extension CryoRequest {
     /// 创建或复用当前客户端的下载队列，按任务解析相对路径或完整地址。
-    /// - Throws: 同名并发配置冲突，或带认证的队列无法验证账号边界。
+    /// Creates or reuses a download queue on this client. Each task resolves its own path or URL.
+    ///
+    /// - Parameters:
+    ///   - identifier: 队列标识。 Queue identifier used for lookup and reuse.
+    ///   - maxConcurrentDownloads: 最大并发下载数。 Maximum simultaneous downloads.
+    /// - Throws: 同名并发配置冲突，或带认证的队列无法验证账号边界。 An incompatible queue configuration or unverifiable account identity.
+    /// - Returns: 下载队列。 The existing or newly created download queue.
     func downloadManager(identifier: String, maxConcurrentDownloads: Int = 3) throws -> CryoDownloadManager {
         let config = getConfiguration()
         let queue = try QueueConfiguration(config, endpoint: .init(path: "/", method: .get))
@@ -71,14 +77,30 @@ public extension CryoRequest {
     }
 
     /// 创建或复用原生模型上传队列。每个任务独立提交并严格解码业务数据。
-    /// - Throws: 配置不兼容、无法确认账号或同名队列的模型不同。
+    /// Creates or reuses a queue that decodes each upload response with Decodable.
+    ///
+    /// - Parameters:
+    ///   - endpoint: 请求接口。 Endpoint settings for this request.
+    ///   - identifier: 队列标识。 Queue identifier used for lookup and reuse.
+    ///   - model: 上传响应模型类型。 Upload response model type.
+    ///   - maxConcurrentUploads: 最大并发上传数。 Maximum simultaneous uploads.
+    /// - Throws: 配置不兼容、无法确认账号或同名队列的模型不同。 An incompatible queue configuration or unverifiable account identity.
+    /// - Returns: 上传队列。 The existing or newly created typed upload queue.
     func uploadManager<T: Decodable & Sendable>(_ endpoint: CryoEndpoint, identifier: String, model: T.Type,
                                      maxConcurrentUploads: Int = 3) throws -> CryoUploadManager<T> {
         try makeUploads(endpoint, identifier, maxConcurrentUploads) { try JSONDecoder().decode(T.self, from: $0) }
     }
 
     /// 创建或复用自定义模型上传队列。初始化返回 nil 会将任务标为失败。
-    /// - Throws: 接口配置、账号或同名队列不兼容。
+    /// Creates or reuses a custom model queue. A nil model fails the task.
+    ///
+    /// - Parameters:
+    ///   - endpoint: 请求接口。 Endpoint settings for this request.
+    ///   - identifier: 队列标识。 Queue identifier used for lookup and reuse.
+    ///   - model: 上传响应模型类型。 Upload response model type.
+    ///   - maxConcurrentUploads: 最大并发上传数。 Maximum simultaneous uploads.
+    /// - Throws: 接口配置、账号或同名队列不兼容。 An incompatible queue configuration or unverifiable account identity.
+    /// - Returns: 上传队列。 The existing or newly created typed upload queue.
     func uploadManager<T: CryoJSONParseable & Sendable>(_ endpoint: CryoEndpoint, identifier: String, model: T.Type,
                                              maxConcurrentUploads: Int = 3) throws -> CryoUploadManager<T> {
         try makeUploads(endpoint, identifier, maxConcurrentUploads) {
@@ -87,7 +109,15 @@ public extension CryoRequest {
     }
 
     /// 双协议模型优先使用 Decodable，和普通 model 读取保持一致。
-    /// - Throws: 接口配置、账号或同名队列不兼容。
+    /// Uses Decodable when the model supports both parsing protocols.
+    ///
+    /// - Parameters:
+    ///   - endpoint: 请求接口。 Endpoint settings for this request.
+    ///   - identifier: 队列标识。 Queue identifier used for lookup and reuse.
+    ///   - model: 上传响应模型类型。 Upload response model type.
+    ///   - maxConcurrentUploads: 最大并发上传数。 Maximum simultaneous uploads.
+    /// - Throws: 接口配置、账号或同名队列不兼容。 An incompatible queue configuration or unverifiable account identity.
+    /// - Returns: 上传队列。 The existing or newly created typed upload queue.
     func uploadManager<T: CryoJSONParseable & Decodable & Sendable>(_ endpoint: CryoEndpoint, identifier: String, model: T.Type,
                                                          maxConcurrentUploads: Int = 3) throws -> CryoUploadManager<T> {
         try makeUploads(endpoint, identifier, maxConcurrentUploads) { try JSONDecoder().decode(T.self, from: $0) }

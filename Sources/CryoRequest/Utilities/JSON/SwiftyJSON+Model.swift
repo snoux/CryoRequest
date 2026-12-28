@@ -4,6 +4,7 @@ import SwiftyJSON
 // MARK: - JSON 值包装器（支持类型推断和默认值）
 
 /// JSON 值包装器，用于支持类型推断的下标访问和默认值设置
+/// A type-inferred JSON subscript result that supports the nil-coalescing operator.
 ///
 /// 此结构体用于实现 `json["key"] ?? "默认值"` 的便捷语法。
 /// 支持 String、Int、Double、Bool 等常见类型的自动推断。
@@ -49,6 +50,7 @@ public struct CryoJSONValue<T> {
 /// 支持 `??` 操作符设置默认值（基本类型）
 extension CryoJSONValue {
     /// 使用 `??` 操作符设置默认值
+    /// Uses the fallback when the selected value is unavailable.
     ///
     /// ### 使用示例
     /// ```swift
@@ -57,9 +59,9 @@ extension CryoJSONValue {
     /// ```
     ///
     /// - Parameters:
-    ///   - lhs: JSON 值包装器
-    ///   - rhs: 默认值
-    /// - Returns: JSON 中的值（如果存在）或默认值
+    ///   - lhs: JSON 值包装器。 Selected JSON value.
+    ///   - rhs: 默认值。 Fallback used when conversion fails.
+    /// - Returns: JSON 中的值（如果存在）或默认值。 The selected value or the supplied fallback.
     public static func ?? (lhs: CryoJSONValue<T>, rhs: T) -> T {
         return lhs.value ?? rhs
     }
@@ -81,6 +83,7 @@ extension CryoJSONValue where T: CryoJSONParseable {
     }
     
     /// 使用 `??` 操作符设置默认值（嵌套模型）
+    /// Uses the fallback model when the nested model is unavailable.
     ///
     /// ### 使用示例
     /// ```swift
@@ -91,9 +94,9 @@ extension CryoJSONValue where T: CryoJSONParseable {
     /// ```
     ///
     /// - Parameters:
-    ///   - lhs: JSON 值包装器
-    ///   - rhs: 默认模型实例
-    /// - Returns: JSON 中的模型（如果存在）或默认模型
+    ///   - lhs: JSON 值包装器。 Selected JSON value.
+    ///   - rhs: 默认模型实例。 Fallback used when conversion fails.
+    /// - Returns: JSON 中的模型（如果存在）或默认模型。 The selected value or the supplied fallback.
     public static func ?? (lhs: CryoJSONValue<T>, rhs: T) -> T {
         return lhs.modelValue ?? rhs
     }
@@ -119,6 +122,7 @@ extension CryoJSONValue where T: RangeReplaceableCollection, T.Element: CryoJSON
     }
     
     /// 使用 `??` 操作符设置默认值（嵌套模型数组）
+    /// Uses the fallback array when the nested models are unavailable.
     ///
     /// ### 使用示例
     /// ```swift
@@ -129,9 +133,9 @@ extension CryoJSONValue where T: RangeReplaceableCollection, T.Element: CryoJSON
     /// ```
     ///
     /// - Parameters:
-    ///   - lhs: JSON 值包装器
-    ///   - rhs: 默认模型数组
-    /// - Returns: JSON 中的模型数组（如果存在）或默认数组
+    ///   - lhs: JSON 值包装器。 Selected JSON value.
+    ///   - rhs: 默认模型数组。 Fallback used when conversion fails.
+    /// - Returns: JSON 中的模型数组（如果存在）或默认数组。 The selected value or the supplied fallback.
     public static func ?? (lhs: CryoJSONValue<T>, rhs: T) -> T {
         return lhs.modelArrayValue ?? rhs
     }
@@ -139,7 +143,8 @@ extension CryoJSONValue where T: RangeReplaceableCollection, T.Element: CryoJSON
 
 // MARK: - JSON解析协议
 
-/// CryoJSONParseable 协议
+/// 通过 SwiftyJSON 值校验并初始化模型。
+/// A model that can validate and parse a SwiftyJSON value.
 ///
 /// 适用于支持从 SwiftyJSON 直接解析的模型。
 ///
@@ -161,17 +166,21 @@ extension CryoJSONValue where T: RangeReplaceableCollection, T.Element: CryoJSON
 /// ```
 /// - Note: 只需实现 `init(json:)` 初始化方法即可。
 /// - SeeAlso: `JSON.toModel(_:, keyPath:)`, `JSON.toModelArray(_:, keyPath:)`
-/// - Parameters:
 ///   - json: SwiftyJSON.JSON对象
 public protocol CryoJSONParseable {
     /// 从JSON初始化模型
-    /// - Parameter json: SwiftyJSON.JSON对象
+    /// Creates a model or returns nil for invalid JSON input.
+    ///
+    /// - Parameter json: SwiftyJSON.JSON对象。 JSON value to inspect.
     init?(json: JSON)
 }
 
 /// 同时遵循 Decodable 时提供默认桥接。显式实现 init(json:) 会覆盖这个默认实现。
 extension CryoJSONParseable where Self: Decodable {
     /// 使用 JSONDecoder 解码，失败返回 nil。不会打印业务正文或凭证。
+    /// Uses JSONDecoder and returns nil on failure without logging the body or credentials.
+    ///
+    /// - Parameter json: 待处理的 JSON。 JSON value to inspect.
     public init?(json: JSON) {
         guard let data = try? json.rawData(), let model = try? JSONDecoder().decode(Self.self, from: data) else {
             return nil
@@ -180,8 +189,11 @@ extension CryoJSONParseable where Self: Decodable {
     }
 }
 
+/// 按字段名选择 JSON 值并解析自定义模型。
+/// Selects JSON fields by name and parses custom models.
 public extension JSON {
     /// 从JSON中提取目标数据为Data
+    /// Extracts JSON bytes for containers or unquoted text bytes for scalars.
     ///
     /// 支持直接提取JSON中的Data数据，若JSON无效则返回原始Data。
     ///
@@ -191,9 +203,9 @@ public extension JSON {
     /// ```
     /// - Note: 若JSON为null或不存在，则返回原始Data。
     /// - Parameters:
-    ///   - json: 已选中的业务节点，例如完整响应中的 json["data"]。
-    ///   - originalData: 传入 extractData 的完整响应字节，仅供缺失或空节点回退。
-    /// - Returns: 对象和数组返回 JSON 字节，标量返回文本字节（字符串不带引号）。
+    ///   - json: 已选中的业务节点，例如完整响应中的 json["data"]。 JSON value to inspect.
+    ///   - originalData: 传入 extractData 的完整响应字节，仅供缺失或空节点回退。 Original response body before extraction.
+    /// - Returns: 对象和数组返回 JSON 字节，标量返回文本字节（字符串不带引号）。 JSON bytes for containers or unquoted text bytes for scalars, or a conversion error.
     ///   缺失或 null 返回原始响应。需要严格选择字段时用 data(keyPath:)。
     static func extractDataFromJSON(_ json: SwiftyJSON.JSON, originalData: Data) -> Result<Data, Error> {
         if !json.exists() || json.type == .null {
@@ -226,6 +238,7 @@ public extension JSON {
     }
 
     /// 直接从 JSON 对象转换为遵循 CryoJSONParseable 协议的模型
+    /// Creates a model through its JSON initializer.
     ///
     /// ### 使用示例
     /// ```swift
@@ -235,9 +248,9 @@ public extension JSON {
     /// - Note: 若 keyPath 无效或数据不符合模型，返回 nil。
     /// - SeeAlso: `toModelArray(_:keyPath:)`
     /// - Parameters:
-    ///   - type: 目标模型类型
-    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
-    /// - Returns: 转换后的模型，失败返回 nil
+    ///   - type: 目标模型类型。 Target type for the model or array elements.
+    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点。 A single literal key. Dots are part of the name.
+    /// - Returns: 转换后的模型，失败返回 nil。 The decoded value or nil on failure.
     func toModel<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) -> T? {
         let targetJSON: JSON
         if let keyPath = keyPath {
@@ -252,6 +265,7 @@ public extension JSON {
     }
 
     /// 直接从 JSON 对象转换为遵循 CryoJSONParseable 协议的模型数组
+    /// Converts a JSON array through the element initializer.
     ///
     /// ### 使用示例
     /// ```swift
@@ -259,9 +273,9 @@ public extension JSON {
     /// ```
     /// - Note: 仅当JSON为数组类型时有效。
     /// - Parameters:
-    ///   - type: 目标模型类型
-    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
-    /// - Returns: 转换后的模型数组
+    ///   - type: 目标模型类型。 Target type for the model or array elements.
+    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点。 A single literal key. Dots are part of the name.
+    /// - Returns: 转换后的模型数组。 The converted model array.
     func toModelArray<T: CryoJSONParseable>(_ type: T.Type, keyPath: String? = nil) -> [T] {
         let targetJSON: JSON
         if let keyPath = keyPath {
@@ -282,28 +296,30 @@ public extension JSON {
     }
 
     /// 直接从 JSON 对象转换为模型（使用自定义解析闭包）
+    /// Converts a JSON value using a custom parser.
     ///
     /// ### 使用示例
     /// ```swift
     /// let user = json.toModel { json in User(json: json) }
     /// ```
     /// - Parameters:
-    ///   - parser: 自定义解析闭包
-    /// - Returns: 转换后的模型
+    ///   - parser: 自定义解析闭包。 Converts the selected JSON value into a model.
+    /// - Returns: 转换后的模型。 The decoded value or nil on failure.
     func toModel<T>(parser: (JSON) -> T?) -> T? {
         return parser(self)
     }
 
     /// 直接从 JSON 对象转换为模型数组（使用自定义解析闭包）
+    /// Converts a JSON array using a custom parser.
     ///
     /// ### 使用示例
     /// ```swift
     /// let users = json.toModelArray { json in User(json: json) }
     /// ```
     /// - Parameters:
-    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点
-    ///   - parser: 自定义解析闭包
-    /// - Returns: 转换后的模型数组
+    ///   - keyPath: 当前 JSON 的单个字段名，不拆分点号。nil 选择当前节点。 A single literal key. Dots are part of the name.
+    ///   - parser: 自定义解析闭包。 Converts the selected JSON value into a model.
+    /// - Returns: 转换后的模型数组。 The converted model array.
     func toModelArray<T>(keyPath: String? = nil, parser: (JSON) -> T?) -> [T] {
         let targetJSON: JSON
         if let keyPath = keyPath {
@@ -326,118 +342,84 @@ public extension JSON {
     // MARK: - 类型安全的便捷取值方法
 
     /// 获取数组，支持默认值
+    /// Reads an array with a caller-supplied fallback.
     ///
     /// ### 使用示例
     /// ```swift
     /// let items = json.array("items", defaultValue: [])
     /// ```
     /// - Parameters:
-    ///   - keyPath: 键路径
-    ///   - defaultValue: 默认值，默认为空数组
-    /// - Returns: JSON 数组或默认值
+    ///   - keyPath: 键路径。 A single literal key. Dots are part of the name.
+    ///   - defaultValue: 默认值，默认为空数组。 Value used when the field is missing or invalid.
+    /// - Returns: JSON 数组或默认值。 The array or the supplied fallback.
     func array(_ keyPath: String, defaultValue: [JSON] = []) -> [JSON] {
         return self[keyPath].type == .array ? self[keyPath].arrayValue : defaultValue
     }
 
     /// 获取可选数组
+    /// Reads an array if available.
     ///
     /// ### 使用示例
     /// ```swift
     /// let items = json.optionalArray("items")
     /// ```
-    /// - Parameter keyPath: 键路径
-    /// - Returns: JSON 数组或 nil
+    /// - Parameter keyPath: 键路径。 A single literal key. Dots are part of the name.
+    /// - Returns: JSON 数组或 nil。 The array or nil if unavailable.
     func optionalArray(_ keyPath: String) -> [JSON]? {
         return self[keyPath].type == .array ? self[keyPath].arrayValue : nil
     }
 
     /// 获取字典，支持默认值
+    /// Reads a dictionary with a caller-supplied fallback.
     ///
     /// ### 使用示例
     /// ```swift
     /// let dict = json.dictionary("detail", defaultValue: [:])
     /// ```
     /// - Parameters:
-    ///   - keyPath: 键路径
-    ///   - defaultValue: 默认值，默认为空字典
-    /// - Returns: JSON 字典或默认值
+    ///   - keyPath: 键路径。 A single literal key. Dots are part of the name.
+    ///   - defaultValue: 默认值，默认为空字典。 Value used when the field is missing or invalid.
+    /// - Returns: JSON 字典或默认值。 The dictionary or the supplied fallback.
     func dictionary(_ keyPath: String, defaultValue: [String: JSON] = [:]) -> [String: JSON] {
         return self[keyPath].type == .dictionary ? self[keyPath].dictionaryValue : defaultValue
     }
 
     /// 获取可选字典
+    /// Reads a dictionary if available.
     ///
     /// ### 使用示例
     /// ```swift
     /// let dict = json.optionalDictionary("detail")
     /// ```
-    /// - Parameter keyPath: 键路径
-    /// - Returns: JSON 字典或 nil
+    /// - Parameter keyPath: 键路径。 A single literal key. Dots are part of the name.
+    /// - Returns: JSON 字典或 nil。 The dictionary or nil if unavailable.
     func optionalDictionary(_ keyPath: String) -> [String: JSON]? {
         return self[keyPath].type == .dictionary ? self[keyPath].dictionaryValue : nil
     }
     
     // MARK: - 类型推断下标访问（便捷方式）
     
-    /// 类型推断的下标访问，支持 `??` 操作符设置默认值
+    /// 类型推断下标按单个字段名读取，缺失或类型不匹配时可用 `??` 提供默认值。
+    /// Selects a typed value that can be used with `??`.
     ///
-    /// 提供更简洁的语法来访问 JSON 值，支持类型推断和默认值。
-    /// **支持嵌套路径访问**和**嵌套模型解析**。
+    /// 点号属于字段名。读取嵌套对象时逐层访问。
+    /// Use chained subscripts for nested objects. A dot in a key is literal.
     ///
-    /// ### 使用示例
     /// ```swift
-    /// // 简单字段
-    /// let title = json["title"] ?? "默认标题"
-    /// let status = json["status"] ?? 0
-    /// let price = json["price"] ?? 0.0
-    /// let isActive = json["isActive"] ?? false
-    ///
-    /// // 嵌套路径（支持点号分隔）
-    /// let userName = json["user.name"] ?? "未知用户"
-    /// let userAge = json["user.profile.age"] ?? 0
-    /// let city = json["data.address.city"] ?? "未知城市"
-    ///
-    /// // 嵌套模型解析
-    /// struct NewModel: CryoJSONParseable {
-    ///     let title: String
-    ///     let details: NewDetailsModel
-    ///     let comments: [CommentModel]
-    ///
-    ///     init?(json: JSON) {
-    ///         self.title = json["title"] ?? "默认标题"
-    ///         
-    ///         // 单个嵌套模型：方式1（使用 ?? 操作符）
-    ///         let defaultDetails = NewDetailsModel(json: JSON(["title": "默认详情"]))!
-    ///         self.details = json["details"] ?? defaultDetails
-    ///         
-    ///         // 单个嵌套模型：方式2（使用 toModel 方法，推荐）
-    ///         // self.details = json.toModel(NewDetailsModel.self, keyPath: "details") ?? defaultDetails
-    ///         
-    ///         // 嵌套模型数组：使用 ?? 操作符
-    ///         self.comments = json["comments"] ?? []
-    ///         
-    ///         // 嵌套模型数组：使用 toModelArray 方法（推荐）
-    ///         // self.comments = json.toModelArray(CommentModel.self, keyPath: "comments")
-    ///     }
-    /// }
+    /// // 读取顶层字段 "user.name"。 Read the literal top-level key.
+    /// let literal = json["user.name"] ?? "未知用户"
+    /// // 读取 user 对象的 name 字段。 Read the nested name.
+    /// let nested = json["user"]["name"].string ?? "未知用户"
     /// ```
     ///
-    /// - Parameter keyPath: JSON 键路径，支持嵌套路径（使用点号分隔，如 `"user.name"`）
-    /// - Returns: `CryoJSONValue` 包装器，支持类型推断和 `??` 操作符
-    ///
-    /// - Note:
-    ///   - 此方法提供便捷语法，不影响现有的 `string(_:defaultValue:)` 等方法
-    ///   - 支持类型推断，编译器会自动推断返回类型
-    ///   - **支持嵌套路径**：使用点号分隔的路径（如 `"user.name"`），与现有方法行为一致
-    ///   - **支持嵌套模型**：如果类型遵循 `CryoJSONParseable` 协议，会自动解析嵌套模型
-    ///   - 如果 JSON 中不存在该键或类型不匹配，返回 nil，可使用 `??` 设置默认值
-    ///   - 嵌套路径访问与 `json.string("user.name", defaultValue:)` 等现有方法行为完全一致
-    ///   - **嵌套模型建议**：对于嵌套模型，推荐使用 `json.toModel(_:keyPath:)` 方法，更安全且支持可选值
+    /// - Parameter keyPath: 当前对象中的单个字段名。 A single literal key. Dots are part of the name.
+    /// - Returns: 支持类型推断和 `??` 的包装器。 A typed wrapper supporting `??`.
     subscript<T>(_ keyPath: String) -> CryoJSONValue<T> {
         return CryoJSONValue(json: self, keyPath: keyPath)
     }
 
     /// 安全获取嵌套 JSON 字符串并解析
+    /// Reads an object or array directly or parses a nested JSON string.
     ///
     /// 若目标为对象或数组，直接返回；若为字符串类型，尝试解析为 JSON。
     ///
@@ -445,8 +427,8 @@ public extension JSON {
     /// ```swift
     /// let nested = json.parseNestedJSON("profile")
     /// ```
-    /// - Parameter keyPath: 键路径
-    /// - Returns: 如果是对象或数组直接返回，若为字符串则尝试解析，否则返回空 JSON
+    /// - Parameter keyPath: 键路径。 A single literal key. Dots are part of the name.
+    /// - Returns: 如果是对象或数组直接返回，若为字符串则尝试解析，否则返回空 JSON。 The parsed object or array, or an empty JSON value on failure.
     func parseNestedJSON(_ keyPath: String) -> JSON {
         let value = self[keyPath]
 

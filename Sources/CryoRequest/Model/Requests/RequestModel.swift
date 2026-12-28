@@ -4,6 +4,7 @@ import Alamofire
 // MARK: - 定义请求模型
 
 /// `CryoEndpoint` 封装单个网络请求的所有参数，包括路径、方法、超时、编码方式等。
+/// Describes one endpoint with its path, HTTP method, encoding and optional client overrides.
 ///
 /// 该结构体用于描述 HTTP 请求的所有细节，支持灵活定制请求方式、参数编码、超时、以及接口说明。
 ///
@@ -53,18 +54,20 @@ public struct CryoEndpoint: Sendable {
     var failures = CryoFailureHandler.inherited
 
     /// 创建单个接口。省略模块即继承全局配置，未登录也会发送请求。
+    /// Defines an endpoint that inherits omitted settings and permits anonymous requests.
+    ///
     /// - Parameters:
-    ///   - path: 相对路径或完整 URL。
-    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。
-    ///   - method: HTTP 方法，默认 POST。
-    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
-    ///   - timeout: 秒数，0 表示沿用客户端超时。
-    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
-    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
-    ///   - responseConfig: 独立业务规则，.raw 不拆包装。
-    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
-    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
-    ///   - description: 接口说明，不会发送到服务端。
+    ///   - path: 相对路径或完整 URL。 Relative path or absolute URL.
+    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。 Whether to prepend the client base URL to the path.
+    ///   - method: HTTP 方法，默认 POST。 HTTP method, defaulting to POST.
+    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。 Parameter placement and serialization policy.
+    ///   - timeout: 秒数，0 表示沿用客户端超时。 Timeout in seconds. Zero inherits the client timeout.
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。 Overrides client preparation. Use `.disabled` to skip it.
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。 Overrides the client policy for matching in-flight requests.
+    ///   - responseConfig: 独立业务规则，.raw 不拆包装。 Response validation and extraction policy.
+    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。 Overrides shared failure notifications. Use `.silent` for local handling only.
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。 Simulated response used only when stubbing is enabled in Debug.
+    ///   - description: 接口说明，不会发送到服务端。 Local log label. Never sent to the server.
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
@@ -85,19 +88,21 @@ public struct CryoEndpoint: Sendable {
     }
 
     /// 创建单个接口。省略模块即继承全局配置，未登录也会发送请求。
+    /// Defines an endpoint with a separate authentication session.
+    ///
     /// - Parameters:
-    ///   - path: 相对路径或完整 URL。
-    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。
-    ///   - method: HTTP 方法，默认 POST。
-    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
-    ///   - timeout: 秒数，0 表示沿用客户端超时。
-    ///   - authSession: 独立会话。跨源时只允许不同于默认会话的凭证，请使用固定可信地址。
-    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
-    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
-    ///   - responseConfig: 独立业务规则，.raw 不拆包装。
-    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
-    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
-    ///   - description: 接口说明，不会发送到服务端。
+    ///   - path: 相对路径或完整 URL。 Relative path or absolute URL.
+    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。 Whether to prepend the client base URL to the path.
+    ///   - method: HTTP 方法，默认 POST。 HTTP method, defaulting to POST.
+    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。 Parameter placement and serialization policy.
+    ///   - timeout: 秒数，0 表示沿用客户端超时。 Timeout in seconds. Zero inherits the client timeout.
+    ///   - authSession: 独立会话。跨源时只允许不同于默认会话的凭证，请使用固定可信地址。 Session supplying credentials for this endpoint.
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。 Overrides client preparation. Use `.disabled` to skip it.
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。 Overrides the client policy for matching in-flight requests.
+    ///   - responseConfig: 独立业务规则，.raw 不拆包装。 Response validation and extraction policy.
+    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。 Overrides shared failure notifications. Use `.silent` for local handling only.
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。 Simulated response used only when stubbing is enabled in Debug.
+    ///   - description: 接口说明，不会发送到服务端。 Local log label. Never sent to the server.
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 authSession: CryoSession,
@@ -112,19 +117,21 @@ public struct CryoEndpoint: Sendable {
     }
 
     /// 创建单个接口。省略模块即继承全局配置，未登录也会发送请求。
+    /// Defines an endpoint with explicit control over automatic credentials.
+    ///
     /// - Parameters:
-    ///   - path: 相对路径或完整 URL。
-    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。
-    ///   - method: HTTP 方法，默认 POST。
-    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
-    ///   - timeout: 秒数，0 表示沿用客户端超时。
-    ///   - sendToken: 是否自动发送可用凭证，false 仍执行自定义适配和响应解析。
-    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
-    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
-    ///   - responseConfig: 独立业务规则，.raw 不拆包装。
-    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
-    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
-    ///   - description: 接口说明，不会发送到服务端。
+    ///   - path: 相对路径或完整 URL。 Relative path or absolute URL.
+    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。 Whether to prepend the client base URL to the path.
+    ///   - method: HTTP 方法，默认 POST。 HTTP method, defaulting to POST.
+    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。 Parameter placement and serialization policy.
+    ///   - timeout: 秒数，0 表示沿用客户端超时。 Timeout in seconds. Zero inherits the client timeout.
+    ///   - sendToken: 是否自动发送可用凭证，false 仍执行自定义适配和响应解析。 Controls automatic credentials independently of request adaptation.
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。 Overrides client preparation. Use `.disabled` to skip it.
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。 Overrides the client policy for matching in-flight requests.
+    ///   - responseConfig: 独立业务规则，.raw 不拆包装。 Response validation and extraction policy.
+    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。 Overrides shared failure notifications. Use `.silent` for local handling only.
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。 Simulated response used only when stubbing is enabled in Debug.
+    ///   - description: 接口说明，不会发送到服务端。 Local log label. Never sent to the server.
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 sendToken: Bool,
@@ -139,20 +146,22 @@ public struct CryoEndpoint: Sendable {
     }
 
     /// 创建单个接口。省略模块即继承全局配置，未登录也会发送请求。
+    /// Defines an endpoint with its own session and token policy.
+    ///
     /// - Parameters:
-    ///   - path: 相对路径或完整 URL。
-    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。
-    ///   - method: HTTP 方法，默认 POST。
-    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。
-    ///   - timeout: 秒数，0 表示沿用客户端超时。
-    ///   - sendToken: 是否自动发送可用凭证，false 仍执行自定义适配和响应解析。
-    ///   - authSession: 独立会话。跨源时只允许不同于默认会话的凭证，请使用固定可信地址。
-    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。
-    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
-    ///   - responseConfig: 独立业务规则，.raw 不拆包装。
-    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
-    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
-    ///   - description: 接口说明，不会发送到服务端。
+    ///   - path: 相对路径或完整 URL。 Relative path or absolute URL.
+    ///   - useBaseURL: 为 true 时直接拼接 baseURL 和 path。 Whether to prepend the client base URL to the path.
+    ///   - method: HTTP 方法，默认 POST。 HTTP method, defaulting to POST.
+    ///   - encoding: 默认按 HTTP 方法选择。GET、HEAD、DELETE 使用查询参数，其他方法使用 JSON。 Parameter placement and serialization policy.
+    ///   - timeout: 秒数，0 表示沿用客户端超时。 Timeout in seconds. Zero inherits the client timeout.
+    ///   - sendToken: 是否自动发送可用凭证，false 仍执行自定义适配和响应解析。 Controls automatic credentials independently of request adaptation.
+    ///   - authSession: 独立会话。跨源时只允许不同于默认会话的凭证，请使用固定可信地址。 Session supplying credentials for this endpoint.
+    ///   - requestAdapter: 发送前动态修改请求，传入独立预处理器覆盖全局设置，.disabled 跳过预处理。 Overrides client preparation. Use `.disabled` to skip it.
+    ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。 Overrides the client policy for matching in-flight requests.
+    ///   - responseConfig: 独立业务规则，.raw 不拆包装。 Response validation and extraction policy.
+    ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。 Overrides shared failure notifications. Use `.silent` for local handling only.
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。 Simulated response used only when stubbing is enabled in Debug.
+    ///   - description: 接口说明，不会发送到服务端。 Local log label. Never sent to the server.
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 sendToken: Bool,
@@ -169,8 +178,10 @@ public struct CryoEndpoint: Sendable {
     }
 
     /// 获取完整 URL（自动拼接 baseURL 或原样返回）
-    /// - Parameter baseURL: 基础 URL
-    /// - Returns: 拼接后的完整请求 URL
+    /// Prefixes the path with the base URL when enabled, otherwise uses the supplied path directly.
+    ///
+    /// - Parameter baseURL: 基础 URL。 Base URL for relative paths.
+    /// - Returns: 拼接后的完整请求 URL。 The resolved URL string.
     public func fullURL(with baseURL: String) -> String {
         useBaseURL ? baseURL + path : path
     }

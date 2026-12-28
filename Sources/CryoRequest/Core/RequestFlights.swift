@@ -3,16 +3,20 @@ import Alamofire
 import Foundation
 
 /// 仅协调同一客户端中正在执行的普通请求，不保存历史响应。
+/// Coordinates matching in-flight requests on one client. Completed responses are never cached.
 ///
 /// 需匹配策略、方法、完整地址、超时、请求头、请求体和会话。预处理后比较，
 /// 自定义编码、Session 拦截器或无法识别凭证版本时独立发送，避免误用其他账号的数据。
 /// 不影响上传、下载、流式请求及 SSE。
 public enum CryoDuplicatePolicy: Sendable, Hashable {
     /// 每次调用独立发送，默认行为。
+    /// Sends each call independently. This is the default.
     case allow
     /// 已有相同请求时，本次读取返回 CryoFailure.Kind.duplicate。不能代替服务端幂等。
+    /// Fails the later matching call with a duplicate error. Server-side idempotency is still required.
     case reject
     /// 多个调用者共用一次网络请求，各自解析响应。建议用于查询接口。
+    /// Shares one transfer and lets each caller decode independently.
     case share
 }
 

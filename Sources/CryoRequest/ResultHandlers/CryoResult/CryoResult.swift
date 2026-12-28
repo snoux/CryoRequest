@@ -5,6 +5,7 @@ import Alamofire
 // MARK: - CryoResult 核心功能
 
 /// `CryoResult` 封装了 Alamofire 的数据请求处理功能，支持同步与异步响应回调、模型解码、拦截器集成等能力。
+/// A reusable request result with callback and async readers.
 ///
 /// 后台独立解析每次读取，模型和自定义转换结果须遵循 Sendable。
 /// 成功、失败和进度回调在主执行器上执行。异步读取将新解析的 JSON 所有权交给调用方。
@@ -37,8 +38,10 @@ public struct CryoResult: Sendable {
     var authenticationContext: RequestAuthenticationContext? { handle.transfer?.context ?? initialContext }
 
     /// 取得准备完成后的真实 Alamofire 请求。共享时直接操作它会影响其他订阅者。
-    /// - Returns: 实际发送的请求，包括上传请求。
-    /// - Throws: 准备失败、重复拒绝或取消时没有可用请求。
+    /// Waits for the prepared Alamofire request. Operating on a shared request affects all subscribers.
+    ///
+    /// - Returns: 实际发送的请求，包括上传请求。 The actual Alamofire request, including uploads.
+    /// - Throws: 准备失败、重复拒绝或取消时没有可用请求。 An error if preparation fails, the request is rejected as a duplicate or the call is cancelled.
     public func underlyingRequest() async throws -> DataRequest {
         try await awaitResponse { continuation in
             handle.ready { result in
@@ -51,6 +54,7 @@ public struct CryoResult: Sendable {
     }
 
     /// 取消本次调用的读取。共享时仅最后一位取消会停止底层请求。
+    /// Cancels this caller's reads. Only the final cancellation stops a shared transfer.
     public func cancel() { handle.cancel() }
 
     /// 包装已经创建的底层请求，用于文件上传和独立传输。
@@ -91,8 +95,10 @@ public struct CryoResult: Sendable {
 
 extension CryoResult {
     /// 上传进度回调
-    /// - Parameter progress: 进度闭包（0~1）
-    /// - Returns: self
+    /// Registers an upload progress handler.
+    ///
+    /// - Parameter progress: 进度闭包（0~1）。 Receives upload progress from zero to one.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func progress(_ progress: @escaping @MainActor @Sendable (Double) -> Void) -> Self {
         handle.ready { result in
@@ -108,7 +114,10 @@ extension CryoResult {
 // MARK: - 错误统一处理协议
 
 /// `CryoError` 统一错误协议，所有网络相关错误均实现该协议，便于统一处理
+/// A common interface for localized networking errors.
 public protocol CryoError: Error {
+    /// 适合展示的本地化错误说明。
+    /// A localized explanation of the error.
     var localizedDescription: String { get }
 }
 
@@ -127,10 +136,12 @@ struct GenericCryoError: CryoError {
 
 extension CryoResult {
     /// 响应为原始 Data
+    /// Delivers body bytes from the entire response without business validation. HTTP checks still apply.
+    ///
     /// - Parameters:
-    ///   - success: 成功回调（Data）
-    ///   - failed: 失败回调（CryoError）
-    /// - Returns: self
+    ///   - success: 成功回调（Data）。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调（CryoError）。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func rawData(
         success: @escaping @MainActor @Sendable (Data) -> Void,
@@ -141,10 +152,12 @@ extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON
+    /// Delivers JSON from the entire response without business validation. HTTP checks still apply.
+    ///
     /// - Parameters:
-    ///   - success: 成功回调
-    ///   - failed: 失败回调
-    /// - Returns: self
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func rawJSON(
         success: @escaping @MainActor @Sendable (JSON) -> Void,
@@ -155,11 +168,13 @@ extension CryoResult {
     }
 
     /// 响应为单模型解码
+    /// Delivers a single model from the entire response without business validation. HTTP checks still apply.
+    ///
     /// - Parameters:
-    ///   - type: 模型类型
-    ///   - success: 成功回调
-    ///   - failed: 失败回调
-    /// - Returns: self
+    ///   - type: 模型类型。 Target type for the model or array elements.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func rawModel<T: Decodable & Sendable>(
         _ type: T.Type,
@@ -171,11 +186,13 @@ extension CryoResult {
     }
 
     /// 响应为模型数组解码
+    /// Delivers a model array from the entire response without business validation. HTTP checks still apply.
+    ///
     /// - Parameters:
-    ///   - type: 模型类型
-    ///   - success: 成功回调
-    ///   - failed: 失败回调
-    /// - Returns: self
+    ///   - type: 模型类型。 Target type for the model or array elements.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failed: 失败回调。 Receives an error if the raw response cannot be read.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func rawModels<T: Decodable & Sendable>(
         _ type: T.Type,
@@ -319,6 +336,13 @@ extension CryoResult {
     }
 
     /// 业务校验通过后解码完整响应，结果回调在主执行器执行。
+    /// Delivers a model from the entire response after business validation.
+    ///
+    /// - Parameters:
+    ///   - type: 目标类型。 Target type for the model or array elements.
+    ///   - success: 成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前调用的失败回调。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func fullModel<T: Decodable & Sendable>(
         _ type: T.Type,
@@ -336,9 +360,12 @@ extension CryoResult {
     }
 
     /// 拦截器响应完整数据并解析 SwiftyJSON，失败时返回统一失败信息。
+    /// Delivers JSON from the entire response after business validation.
+    ///
     /// - Parameters:
-    ///   - success: JSON 解析成功回调。
-    ///   - failure: 当前请求的可选统一失败回调。静默模式也会收到。
+    ///   - success: JSON 解析成功回调。 Receives the successful result on the main actor.
+    ///   - failure: 当前请求的可选统一失败回调。静默模式也会收到。 Receives local failures even when shared notifications are suppressed.
+    /// - Returns: 当前结果，可继续注册读取。 The same result for chaining additional readers.
     @discardableResult
     public func fullJSON(
         success: @escaping @MainActor @Sendable (JSON) -> Void,
@@ -391,21 +418,39 @@ extension CryoResult {
 
 extension CryoResult {
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
+    /// Reads body bytes from the entire response without business validation. HTTP checks still apply.
+    ///
+    /// - Returns: 完整响应字节。 The original response body.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     public func rawData() async throws -> Data {
         try await readRawAsync { $0 }
     }
 
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
+    /// Reads JSON from the entire response without business validation. HTTP checks still apply.
+    ///
+    /// - Returns: 完整 JSON。 The entire JSON response.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     public func rawJSON() async throws -> sending JSON {
         try await readRawAsync { try JSON(data: $0) }
     }
 
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
+    /// Reads a single model from the entire response without business validation. HTTP checks still apply.
+    ///
+    /// - Parameter type: 目标类型。 Target type for the model or array elements.
+    /// - Returns: 解析后的值。 The decoded value.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     public func rawModel<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
         try await readRawAsync { try JSONDecoder().decode(T.self, from: $0) }
     }
 
     /// 读取完整响应体，跳过业务判断和提取。HTTP 或解码失败时抛错。
+    /// Reads a model array from the entire response without business validation. HTTP checks still apply.
+    ///
+    /// - Parameter type: 目标类型。 Target type for the model or array elements.
+    /// - Returns: 解析后的数组。 The resulting array of models.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     public func rawModels<T: Decodable & Sendable>(_ type: T.Type) async throws -> [T] {
         try await readRawAsync { try JSONDecoder().decode([T].self, from: $0) }
     }
@@ -415,8 +460,11 @@ extension CryoResult {
 
 extension CryoResult {
     /// 异步拦截器获取完整数据模型
-    /// - Parameter type: 模型类型(Decodable)
-    /// - Returns: 解码后的模型
+    /// Reads a model from the entire response after business validation.
+    ///
+    /// - Parameter type: 模型类型(Decodable)。 Target type for the model or array elements.
+    /// - Returns: 解码后的模型。 The decoded value.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     public func fullModel<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
         return try await awaitResponse { continuation in
             fullModel(type, success: { model in
@@ -428,8 +476,10 @@ extension CryoResult {
     }
 
     /// 异步拦截器获取完整 SwiftyJSON
-    /// 
-    /// - Returns: JSON
+    /// Reads JSON from the entire response after business validation.
+    ///
+    /// - Returns: 完整 JSON。 The entire JSON response.
+    /// - Throws: 请求或解析失败时抛出 CryoFailure，取消时抛出 CancellationError。 A request or decoding failure, or a cancellation error.
     public func fullJSON() async throws -> sending JSON {
         return try await awaitResponse { continuation in
             handleInterceptedResponse(completeData: true, transform: { try JSON(data: $0) },

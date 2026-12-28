@@ -2,44 +2,60 @@ import Alamofire
 import Foundation
 
 /// 仅 DEBUG 构建输出网络日志。每条日志组装完成后只调用一次 output。
+/// Configures Debug-only network logs. The sink receives each complete entry once.
 public struct CryoLogConfiguration: Sendable {
     /// 普通请求在业务判断和解码后记录结果。
+    /// Controls how much detail to log after validation and decoding.
     public enum Level: Sendable {
         /// 关闭网络日志。
+        /// Disables network logs.
         case off
         /// 仅输出失败详情，不记录主动取消。
+        /// Logs failure details except for explicit cancellations.
         case error
         /// 输出一行摘要，不含请求头、参数和正文。
+        /// Logs one summary line without headers, parameters or bodies.
         case info
         /// 输出完整调试信息。SSE 正文仍需单独开启。
+        /// Logs request and response details. SSE payloads require a separate opt-in.
         case debug
         /// 保留原有的仅元数据模式，不显示路径、参数或错误详情。
+        /// Logs metadata without paths, parameters or error details.
         case metadata
     }
 
     #if DEBUG
     /// Debug 默认详细输出。
+    /// The logging level, initially debug in Debug builds.
     public var level: Level = .debug
     #else
     /// Release 即使显式设置为 debug 也不会输出。
     public var level: Level = .off
     #endif
     /// 详细日志中显示脱敏后的请求头。
+    /// Includes redacted request headers in detailed logs.
     public var showHeaders = true
     /// 详细日志中显示查询参数和请求体。
+    /// Includes query items and request bodies in detailed logs.
     public var showParameters = true
     /// 详细日志中显示 JSON 响应或其他格式的字节数。
+    /// Shows JSON responses or the byte count for other formats.
     public var showResponse = true
     /// 仅在 debug 级别显示 SSE 事件的脱敏 JSON，非 JSON 只显示长度。
+    /// Shows redacted SSE JSON at debug level and only the length of other payloads.
     public var showSSEData = false
     /// 额外隐藏的字段名，不区分大小写。内置敏感字段始终隐藏。
+    /// Additional case-insensitive keys to redact. Built-in redactions always apply.
     public var sensitiveKeys: Set<String> = []
     /// 每段正文最多显示的字符数。0 禁止显示正文。
+    /// Character limit per body. Zero hides bodies.
     public var bodyLimit = 10_000
     /// 完整日志的接收器，可能由不同请求并发调用。
+    /// Receives complete entries and may run concurrently across requests.
     public var output: @Sendable (String) -> Void = { print($0) }
 
     /// 使用当前构建模式的默认配置。
+    /// Creates the defaults for the current build.
     public init() {}
 
     private var label = ""
