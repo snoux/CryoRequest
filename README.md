@@ -1,4 +1,6 @@
-![CryoRequest — SWIFT NETWORKING SDK](./assets/cover.svg)
+![CryoRequest · Swift 网络请求库](assets/cover-zh.svg)
+
+**简体中文** · [English](README.en.md)
 
 # CryoRequest
 
@@ -9,14 +11,14 @@ CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await �
 - **按接口处理重复请求**　查询可共享结果，提交可拦截重复请求。
 - **管理文件传输和实时订阅**　上传下载队列可限制并发数，SSE 订阅支持自动重连。
 
-[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [模拟与转换](#模拟普通请求与字段转换) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志) · [Alamofire 封装框架对比](#alamofire-封装框架对比)
+[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [模拟与转换](#模拟普通请求与字段转换) · [取值](#取值) · [响应规则](#响应规则) · [单接口响应规则](#单接口响应规则) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志) · [Alamofire 封装框架对比](#alamofire-封装框架对比)
 
 ## 快速开始
 
 ### 第 1 步　添加依赖
 
 1. 在 Xcode 选择 **File → Add Package Dependencies**。
-2. 输入 `https://github.com/snoux/CryoRequest.git`。使用本地源码时选 **Add Local**。
+2. 输入 `https://github.com/snoux/CryoRequest.git`。选择 **Branch → develop**。使用本地源码时选 **Add Local**。
 3. 把 `CryoRequest` 添加到 App target。SwiftPM 会自动引入 Alamofire、SwiftyJSON 和 CryoCore。
 
 **还需要添加 CryoUtility 吗？** 只做请求和模型解析时，导入 `CryoRequest` 就够了。
@@ -27,13 +29,13 @@ CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await �
 | 字段类型转换、Decimal 和日期解析、原生 Decodable 容器取值 | CryoCore | CryoRequest 已包含，无需额外导入 |
 | 金额展示、日期运算、单位换算、字符串校验、颜色、坐标和设备工具 | CryoUtility 完整版 | 另选 `CryoUtility` 产品，使用 `import CryoUtility` |
 
-需要完整版时，在 Xcode 添加 `https://github.com/snoux/CryoUtility.git`，选择兼容的 3.x 版本。两个库共用一份 CryoCore。[查看产品功能对照](https://github.com/snoux/CryoUtility#选择产品)。
+需要完整版时，在 Xcode 添加 `https://github.com/snoux/CryoUtility.git`，选择兼容的 3.x 版本。两个库共用一份 CryoCore。[查看产品功能对照](https://github.com/snoux/CryoUtility)。
 
 要求 Swift 6.2+ 工具链，支持 iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。
 
 ### 第 2 步　根据接口返回值配置客户端
 
-以 `GET /members` 为例。`code` 为 0 表示成功，成员列表在 `data.list`。
+以 `GET /members` 为例。`code` 为 0 时取出 `data`，成员列表在 `data.list`。其他业务码表示失败，从 `message` 读取提示。
 
 ```json
 {
@@ -56,9 +58,10 @@ import SwiftUI
 import CryoRequest
 
 // 同一台服务器的接口可以共用一个客户端。
+let memberRule: CryoResponseConfiguration = .standard(successCodes: [0])
 let API = CryoRequest {
     $0.baseURL = "https://api.example.com"
-    $0.responseConfig = .standard(successCodes: [0]) // 校验 code，成功后取出 data
+    $0.responseConfig = memberRule // 校验 code，成功后取出 data
 }
 ```
 
@@ -218,7 +221,7 @@ import CryoRequest
 // 单独创建 Debug 客户端。正常客户端沿用快速开始的 API。
 let previewAPI = CryoRequest {
     $0.baseURL = "https://api.example.com"
-    $0.responseConfig = .standard(successCodes: [0])
+    $0.responseConfig = memberRule
     $0.stubEnabled = true
     $0.logging.level = .off
 }
@@ -288,7 +291,7 @@ struct ProfileSummary: Decodable, Sendable {
 
 ## 取值
 
-**`keyPath` 从提取后的数据开始。** 上例已经取出 `data`，所以列表写 `"list"`，第一个名字写 `"list.0.name"`。数组下标从 0 开始。如果[响应拦截器直接取出列表](#单接口拦截)，就能省略 `keyPath`。
+**`keyPath` 从提取后的数据开始。** 上例已经取出 `data`，所以列表写 `"list"`，第一个名字写 `"list.0.name"`。数组下标从 0 开始。如果[响应拦截器直接取出列表](#单接口响应规则)，就能省略 `keyPath`。
 
 ```swift
 func readMembers() async throws {
@@ -442,7 +445,7 @@ func readDirectoryPage() async throws {
 }
 ```
 
-## 单接口拦截
+## 单接口响应规则
 
 如果通讯录服务的某个接口返回个人资料格式，给它传 `responseConfig: profileRule` 即可。只有像 `responseConfig: .standard(successCodes: [0])` 这样的简单规则才建议直接写在接口里。
 
@@ -572,7 +575,7 @@ func loadReport() async throws -> Int {
 
 ## 共享与取消
 
-普通请求默认独立发送。用 `duplicatePolicy` 控制相同请求同时发生时的行为。
+通过 `API.request(...)` 发起的请求默认独立发送。要共享或拦截同时进行的相同请求，可设置 `duplicatePolicy`。上传、下载和流式请求始终独立执行。
 
 ```swift
 // 两个页面同时查同一份分数，只发送一次。
@@ -587,7 +590,9 @@ let submit = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
 | `.share` | 共用一次传输，各自取值和取消 |
 | `.reject` | 拦截后来的相同请求，返回重复请求错误（`.duplicate`） |
 
-同一客户端按预处理后的实际请求比较，Token、签名或参数不同会分开发送。传输结束后再调用会重新发送。共享请求的同一公共错误只通知一次，各自仍能处理失败。使用自定义编码、Session 拦截器或无法识别凭证版本时，普通请求也会独立发送。上传、下载和流式请求独立发送。
+同一客户端按预处理后的实际请求比较，Token、签名或参数不同会分开发送。传输结束后再调用会重新发送。共享请求的同一公共错误只通知一次，各自仍能处理失败。
+
+使用自定义编码、Session 拦截器或无法识别凭证版本时，即使设置了 `.share` 或 `.reject`，请求也会独立发送。
 
 用 `result.cancel()` 取消当前调用，准备期间也能用。共享时最后一个订阅者取消才会停止传输。已送达服务器的操作无法通过取消撤回。
 
@@ -682,7 +687,7 @@ Debug 构建默认使用 `.debug`。Release 构建不输出网络日志，即使
 // 将示例域名和成功码换成自己服务的配置。
 let logAPI = CryoRequest {
     $0.baseURL = "https://api.example.com"
-    $0.responseConfig = .standard(successCodes: [0])
+    $0.responseConfig = memberRule
     $0.logging.level = .debug          // 可换成 .info、.error、.metadata 或 .off
     $0.logging.showHeaders = false    // 隐藏请求头，默认显示
 }
@@ -798,7 +803,6 @@ func loadMemberPage(_ page: Int) async throws -> [Member] {
       <td valign="top">
         <ul>
           <li>接口不绑定返回类型，解码时需指定目标模型</li>
-          <li>请求共享和重复拦截仅适用于普通请求</li>
           <li>要求 Swift 6.2 工具链，最低支持 iOS 17</li>
         </ul>
       </td>
