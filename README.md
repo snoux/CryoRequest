@@ -1,6 +1,6 @@
 ![CryoRequest · Swift 网络请求库](assets/cover-zh.svg)
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](README.en.md) · [正式版文档](https://snoux.github.io/CryoRequest/documentation/cryorequest/) · [开发版文档](https://snoux.github.io/CryoRequest/develop/documentation/cryorequest/)
 
 # CryoRequest
 

@@ -2,40 +2,62 @@ name: Generate & Deploy Docs
 
 on:
   push:
-    branches:
-      - main  # 每次推送到 main 分支时触发
+    branches: [main]
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Refresh develop docs]
+    branches: [develop]
+    types: [completed]
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+
+concurrency:
+  group: cryorequest-pages
+  cancel-in-progress: false
 
 jobs:
   build-docs:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: macos-latest
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          path: develop
+          persist-credentials: false
 
-      - name: Build DocC Archive
+      - name: Build both DocC sites
+        shell: bash
         run: |
-          xcodebuild docbuild \
-            -scheme CryoRequest \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath .derivedData
-
-      - name: Transform DocC for GitHub Pages
-        run: |
-          DOC_ARCHIVE=$(find .derivedData -type d -name 'CryoRequest.doccarchive' | head -n 1)
-          if [ -z "$DOC_ARCHIVE" ]; then
-            echo "CryoRequest.doccarchive not found"
-            exit 1
-          fi
-          xcrun docc process-archive transform-for-static-hosting \
-            "$DOC_ARCHIVE" \
-            --output-path ./docs \
-            --hosting-base-path CryoRequest
+          set -euo pipefail
+          for branch in main develop; do
+            output="$GITHUB_WORKSPACE/docs"
+            base=CryoRequest
+            if [[ "$branch" == develop ]]; then
+              output="$output/develop"
+              base="$base/develop"
+            fi
+            derived="$RUNNER_TEMP/build-$branch"
+            (
+              cd "$branch"
+              xcodebuild docbuild -scheme CryoRequest \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath "$derived"
+            )
+            archive=$(find "$derived" -type d -name CryoRequest.doccarchive -print -quit)
+            test -n "$archive"
+            xcrun docc process-archive transform-for-static-hosting "$archive" \
+              --output-path "$output" --hosting-base-path "$base"
+            test -s "$output/documentation/cryorequest/index.html"
+            printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=./documentation/cryorequest/"><title>CryoRequest</title><a href="./documentation/cryorequest/">CryoRequest DocC</a>\n' > "$output/index.html"
+            git -C "$branch" rev-parse HEAD > "$output/revision.txt"
+          done
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -44,6 +66,9 @@ jobs:
   deploy:
     needs: build-docs
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

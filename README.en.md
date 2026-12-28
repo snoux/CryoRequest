@@ -1,6 +1,6 @@
 ![CryoRequest · Swift Networking SDK](assets/cover.svg)
 
-[简体中文](README.md) · **English**
+[简体中文](README.md) · **English** · [Stable API](https://snoux.github.io/CryoRequest/documentation/cryorequest/) · [Develop API](https://snoux.github.io/CryoRequest/develop/documentation/cryorequest/)
 
 # CryoRequest
 
