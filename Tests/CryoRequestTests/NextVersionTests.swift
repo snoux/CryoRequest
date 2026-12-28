@@ -54,6 +54,144 @@ final class NextVersionTests: XCTestCase {
         try await client { $0.logging.level = .off }.request(.init(path: "/stats", method: .get)).json()
     }
 
+    /// HTTP 服务回显原始查询和请求体，便于检查转义及编码顺序。
+    func testQueryWithBody() async throws {
+        let api = client { $0.defaultHeaders = []; $0.duplicatePolicy = .share }
+        let endpoint = CryoEndpoint(path: "/inspect?k=%2B&k=b")
+        let query: CryoParameters = ["k": "中 +&", "list": [1, 2]]
+        let json = try await api.request(endpoint, query: query, parameters: ["a": 1]).json()
+        XCTAssertEqual(json["query"].string, "k=%2B&k=b&k=%E4%B8%AD%20%2B%26&list%5B%5D=1&list%5B%5D=2")
+        XCTAssertEqual(json["body"].string, #"{"a":1}"#)
+        XCTAssertTrue(json["content"].stringValue.hasPrefix("application/json"))
+        let form = try await api.request(.init(path: "/inspect", encoding: .form),
+                                         query: ["k": "v"], parameters: ["a": "+"]).json()
+        XCTAssertEqual(form["body"].string, "a=%2B")
+        XCTAssertTrue(form["content"].stringValue.hasPrefix("application/x-www-form-urlencoded"))
+        XCTAssertEqual(form["query"].string, "k=v")
+        let get = CryoEndpoint(path: "/inspect?k=1", method: .get)
+        let a = api.request(get, query: ["k": 2], parameters: ["k": 3])
+        let b = api.request(get, query: [:], parameters: ["k": 3])
+        let first = try await a.json()
+        let second = try await b.json()
+        XCTAssertEqual(first["query"].string, "k=1&k=2&k=3")
+        XCTAssertEqual(second["query"].string, "k=1&k=3")
+    }
+
+    /// 签名读取最终查询，敏感值不会随请求日志输出。
+    func testQueryBeforeSigningAndLogMasking() async throws {
+        struct Signer: CryoRequestAdapter {
+            func adapt(_ request: URLRequest) async throws -> URLRequest {
+                guard request.url?.query == "channel=ios&token=private-query-value" else {
+                    throw URLError(.badURL)
+                }
+                return request
+            }
+        }
+        struct Body: Codable, Sendable { let quantity: Int }
+        let api = client { $0.requestAdapter = Signer() }
+        let result = api.request(.init(path: "/echo"), query: ["channel": "ios", "token": "private-query-value"],
+                                 parameters: Body(quantity: 2))
+        let value = try await result.model(Body.self)
+        XCTAssertEqual(value.quantity, 2)
+        #if DEBUG
+        XCTAssertTrue(logs.lines.joined().contains("channel"))
+        XCTAssertFalse(logs.lines.joined().contains("private-query-value"))
+        #endif
+    }
+
+    /// 未开启时忽略接口模拟；Release 显式开启时拒绝发送。
+    func testStubSwitch() async throws {
+        let route = CryoEndpoint(path: "/real", stub: .json("{}"))
+        try await client().request(route).success()
+        let offline = client { $0.stubEnabled = true }
+        do { try await offline.request(.init(path: "/miss")).success(); XCTFail() } catch {}
+        #if !DEBUG
+        do { try await offline.request(route).success(); XCTFail() } catch {}
+        #endif
+        let counts = try await stats()
+        XCTAssertEqual(counts["/real"].intValue, 1)
+        XCTAssertEqual(counts["/miss"].intValue, 0)
+    }
+
+    #if DEBUG
+    /// 两种模型使用同一份业务对象，缺失值、合法零和金额保持一致。
+    private struct Fields: CryoJSONParseable, Equatable {
+        let id: String
+        let age: Int
+        let balance: Decimal
+        let vip: Bool
+        let date: Date?
+        init?(json: JSON) {
+            guard let amount = json.fields.decimalIfPresent("balance") else { return nil }
+            id = json.fields.string("user_id")
+            age = json.fields.int("age", default: -1)
+            balance = amount
+            vip = json.fields.bool("vip", default: true)
+            date = json.fields.date("created", format: .seconds)
+        }
+    }
+
+    /// 检查模拟传输的业务判断、解码、错误和取消。
+    func testStubPipeline() async throws {
+        let api = client { $0.stubEnabled = true; $0.duplicatePolicy = .share }
+        let raw = #"{"code":200,"data":{"user_id":10086,"age":"0","balance":"128.88","vip":0,"created":1}}"#
+        let result = api.request(.init(path: "/mock", stub: .json(raw)))
+        let empty = api.request(.init(path: "/mock", stub: .json(#"{"code":200,"data":[]}"#)))
+        let fields = try await result.model(Fields.self)
+        let native = try await result.model(NativeFields.self)
+        XCTAssertEqual(fields.id, "10086")
+        XCTAssertEqual(fields.age, 0)
+        XCTAssertFalse(fields.vip)
+        XCTAssertEqual(fields.balance.description, "128.88")
+        XCTAssertEqual(fields.date, Date(timeIntervalSince1970: 1))
+        XCTAssertEqual(native.id, fields.id)
+        XCTAssertEqual(native.age, fields.age)
+        XCTAssertEqual(native.balance, fields.balance)
+        XCTAssertEqual(native.vip, fields.vip)
+        XCTAssertEqual(native.date, fields.date)
+        let rows = try await empty.model([Int].self)
+        XCTAssertTrue(rows.isEmpty)
+        do { _ = try await result.model(String.self, keyPath: "absent"); XCTFail() } catch {}
+        do { try await api.request(.init(path: "/mock", stub: .json("{}", status: 500))).success(); XCTFail() }
+        catch let error as CryoFailure { XCTAssertEqual(error.statusCode, 500) }
+        do { try await api.request(.init(path: "/mock", stub: .json(#"{"code":77,"message":"失败"}"#))).success(); XCTFail() }
+        catch let error as CryoFailure { XCTAssertEqual(error.businessCode, 77) }
+        do { try await api.request(.init(path: "/mock", stub: .error(.timedOut))).success(); XCTFail() } catch {}
+        let delayed = api.request(.init(path: "/mock", stub: .json(raw, delay: .seconds(5))))
+        try await Task.sleep(for: .milliseconds(30))
+        delayed.cancel()
+        do { try await delayed.success(); XCTFail() }
+        catch let error as CryoFailure { XCTAssertEqual(error.kind, .cancelled) }
+        let mixed = client { $0.stubEnabled = true; $0.allowUnstubbedRequests = true; $0.duplicatePolicy = .share }
+        let live = mixed.request(.init(path: "/slow-mixed"))
+        let simulated = mixed.request(.init(path: "/slow-mixed", stub: .json(raw)))
+        let preview = try await simulated.model(Fields.self)
+        XCTAssertEqual(preview, fields)
+        try await live.success()
+        let counts = try await stats()
+        XCTAssertEqual(counts["/slow-mixed"].intValue, 1)
+        XCTAssertEqual(counts["/mock"].intValue, 0)
+    }
+
+    /// 原生容器主动调用转换方法，保留普通 Decodable 的严格解码。
+    private struct NativeFields: Decodable {
+        enum CodingKeys: String, CodingKey { case user_id, age, balance, vip, created }
+        let id: String
+        let age: Int
+        let balance: Decimal
+        let vip: Bool
+        let date: Date?
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = fields.string(.user_id)
+            age = fields.int(.age, default: -1)
+            balance = fields.decimal(.balance)
+            vip = fields.bool(.vip, default: true)
+            date = fields.date(.created, format: .seconds)
+        }
+    }
+    #endif
+
     private struct Adapter: CryoRequestAdapter {
         var tenant = "1001"
         var events: Events? = nil
@@ -278,7 +416,9 @@ final class NextVersionTests: XCTestCase {
         try Data("from-disk".utf8).write(to: disk)
         let file = CryoUploadFile(data: Data("file-only-secret".utf8), fileName: "b.txt")
         let result = api.upload(.init(path: "/refresh-upload"), files: [file, .init(fileURL: disk)],
-                                parameters: ["title": "avatar"])
+                                query: ["channel": "ios"], parameters: ["title": "avatar"])
+        let channel = try await result.model(String.self, keyPath: "query")
+        XCTAssertEqual(channel, "channel=ios")
         let form = try await result.model(Bool.self, keyPath: "form")
         XCTAssertTrue(form)
         XCTAssertEqual(events.lines.count, 4)

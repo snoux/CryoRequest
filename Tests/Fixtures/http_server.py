@@ -66,6 +66,8 @@ class Handler(BaseHTTPRequestHandler):
                          and b"file-only-secret" in data and b"from-disk" in data,
                  "user": {"id": 1, "name": "小明"}, "list": [{"id": 1, "name": "小明"}],
                  "user.name": "字面字段"}
+        if path == "/inspect":
+            value.update(body=data.decode(), content=self.headers.get("Content-Type", ""))
         if path == "/large":
             value["list"] *= 20000
         if path == "/echo" and self.command == "POST":

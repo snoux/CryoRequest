@@ -2,11 +2,17 @@
 
 ## 下一主版本（未发布）
 
+### 模拟、传参与字段转换
+
+- Debug 普通请求可通过 stubEnabled 开启模拟。默认未命中即失败，Release 显式开启时拒绝发送普通请求。
+- 普通请求与直接上传新增 query。路径、query、URL 编码的 parameters 按顺序追加，同名键全部保留。
+- 仅依赖 CryoUtility 3.x 的 CryoCore。通过 json.fields 或原生解码容器主动转换字段。原有 JSON 路径方法保持不变。旧 jsonModel、jsonModels 可迁移至 model、models，自定义解析和含点号的字面键用 map。
+
 ### 升级前检查
 
 **所有普通请求准备完成后会自动发送。** 2.0.0 配合 Alamofire 5.10.2 默认 Session 时，未订阅读取的 `.allow` 可能停留在初始化状态，另外两种策略会启动。本版统一启动时机。请检查预先创建写请求的代码，避免下单、删除、扣款等操作提前提交。
 
-**开发版最低工具链升级至 Swift 6.0。** SDK 默认启用 Swift 6 语言模式，最低系统仍为 iOS 17、macOS 14、tvOS 17、watchOS 10。App 可以继续使用 Swift 5 语言模式。
+**开发版最低工具链升级至 Swift 6.2。** SDK 默认启用 Swift 6 语言模式，最低系统仍为 iOS 17、macOS 14、tvOS 17、watchOS 10。App 可以继续使用 Swift 5 语言模式。
 
 - 字典参数从 `[String: Any]` 改为 `CryoParameters`（`[String: any Sendable]` 的别名）。可直接传字典，也可先声明 `let params: CryoParameters = ["name": "小明", "age": 18]`。普通请求也可提交 `Encodable`，同步编码后再异步准备。
 - 响应模型、流式模型、转换结果和上传模型须符合 `Sendable`。把旧可变模型拆为用于解码的值类型和主执行器管理的页面状态。直接使用 `try await result.json()` 可取得独立的 JSON，跨任务共享请提取为值类型或 Data。

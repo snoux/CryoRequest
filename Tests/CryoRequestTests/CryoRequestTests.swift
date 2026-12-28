@@ -168,8 +168,9 @@ final class CryoRequestTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CryoRequest")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        // StubProtocol 只同步回送，未增加实例状态；跨请求响应表由 OSAllocatedUnfairLock 保护。
         let reviewed = ["CryoDefaultResponseConfiguration", "CryoDefaultTokenManager",
-                        "CryoDefaultInterceptor", "SessionInterceptor"]
+                        "CryoDefaultInterceptor", "SessionInterceptor", "StubProtocol"]
         var checkedFiles = 0
         for case let file as URL in files where file.pathExtension == "swift" {
             checkedFiles += 1

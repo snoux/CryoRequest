@@ -29,7 +29,7 @@ public enum CryoTransferError: LocalizedError, Sendable {
 enum MultipartUpload {
     /// 以单个 multipart 请求提交所有文件，自动生成匹配的 boundary。
     static func start(_ endpoint: CryoEndpoint, config: CryoRequestConfiguration, policy: RequestPolicy,
-                      files: [CryoUploadFile], parameters: [String: String]) throws -> CryoResult {
+                      files: [CryoUploadFile], query: CryoParameters? = nil, parameters: [String: String]) throws -> CryoResult {
         try validate(endpoint)
         guard !files.isEmpty else { throw CryoTransferError.invalidConfiguration }
         let form = MultipartFormData()
@@ -59,6 +59,7 @@ enum MultipartUpload {
         headers.remove(name: "Content-Length")
         var request = try URLRequest(url: endpoint.fullURL(with: config.baseURL), method: endpoint.method, headers: headers)
         guard HTTPOrigin(request.url) != nil else { throw CryoTransferError.invalidConfiguration }
+        request = try URLEncoding.queryString.encode(request, with: query)
         request.timeoutInterval = endpoint.timeout > 0 ? endpoint.timeout : config.defaultTimeout
         let adapter = policy.makeAdapter(multipartType: form.contentType)
         let upload = config.session.upload(multipartFormData: form, with: request, interceptor: adapter)
@@ -84,20 +85,32 @@ enum MultipartUpload {
 
 public extension CryoRequest {
     /// 上传一个本地文件或 Data。使用 POST、PUT 或 PATCH 与自动编码，单次请求头覆盖客户端设置。
+    /// - Parameters:
+    ///   - endpoint: 使用自动编码的 POST、PUT 或 PATCH 接口。
+    ///   - file: 本地文件或内存数据。
+    ///   - query: 签名前追加到 URL，同名项保留。
+    ///   - parameters: 与文件一同提交的 multipart 文本字段。
+    ///   - headers: 单次请求头，覆盖同名默认值。
     /// - Returns: 可取消的结果。进度和模型读取与普通请求一致，解析失败不会重传。
-    func upload(_ endpoint: CryoEndpoint, file: CryoUploadFile, parameters: [String: String] = [:],
+    func upload(_ endpoint: CryoEndpoint, file: CryoUploadFile, query: CryoParameters? = nil, parameters: [String: String] = [:],
                 headers: [HTTPHeader] = []) -> CryoResult {
-        upload(endpoint, files: [file], parameters: parameters, headers: headers)
+        upload(endpoint, files: [file], query: query, parameters: parameters, headers: headers)
     }
 
     /// 一次 multipart 提交多个文件及文本字段。编码器负责 Content-Type 和 boundary。
+    /// - Parameters:
+    ///   - endpoint: 使用自动编码的 POST、PUT 或 PATCH 接口。
+    ///   - files: 同一表单中的文件列表，不能为空。
+    ///   - query: 签名前追加到 URL，同名项保留。
+    ///   - parameters: 与文件一同提交的 multipart 文本字段。
+    ///   - headers: 单次请求头，覆盖同名默认值。
     /// - Returns: 一个共享表单的请求结果。空文件列表或配置错误在读取时报告。
-    func upload(_ endpoint: CryoEndpoint, files: [CryoUploadFile], parameters: [String: String] = [:],
+    func upload(_ endpoint: CryoEndpoint, files: [CryoUploadFile], query: CryoParameters? = nil, parameters: [String: String] = [:],
                 headers: [HTTPHeader] = []) -> CryoResult {
         let config = getConfiguration()
         let policy = RequestPolicy(endpoint, config: config, headers: headers)
         do {
-            return try MultipartUpload.start(endpoint, config: config, policy: policy, files: files, parameters: parameters)
+            return try MultipartUpload.start(endpoint, config: config, policy: policy, files: files, query: query, parameters: parameters)
         } catch {
             let handle = RequestHandle()
             handle.start { throw error }

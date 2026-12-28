@@ -7,7 +7,7 @@ CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await �
 - **按接口处理重复请求**　查询可共享结果，提交可拦截重复请求。
 - **管理文件传输和实时订阅**　上传下载队列可限制并发数，SSE 订阅支持自动重连。
 
-[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志) · [Alamofire 封装框架对比](#alamofire-封装框架对比)
+[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [模拟与转换](#模拟普通请求与字段转换) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志) · [Alamofire 封装框架对比](#alamofire-封装框架对比)
 
 ## 快速开始
 
@@ -15,9 +15,9 @@ CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await �
 
 1. 在 Xcode 选择 **File → Add Package Dependencies**。
 2. 输入 `https://github.com/snoux/CryoRequest.git`。使用本地源码时选 **Add Local**。
-3. 把 `CryoRequest` 添加到 App target。SwiftPM 会自动引入 Alamofire 和 SwiftyJSON。
+3. 把 `CryoRequest` 添加到 App target。SwiftPM 会自动引入 Alamofire、SwiftyJSON 和 [CryoUtility](https://github.com/snoux/CryoUtility) 的 CryoCore 产品，无需添加完整工具模块。
 
-要求 Swift 6.0+ 工具链，支持 iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。
+要求 Swift 6.2+ 工具链，支持 iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。
 
 ### 第 2 步　根据接口返回值配置客户端
 
@@ -178,6 +178,91 @@ func saveMember() async throws {
 - 复杂请求体可以直接传 `Encodable` 模型。单次请求头用 `headers: [.idempotencyKey(orderID)]`。
 - GET、HEAD、DELETE 默认把参数放在 URL，其他方法默认发 JSON。在 `CryoEndpoint` 上用 `encoding: .query`、`.form`、`.json` 或 `.custom` 指定编码。
 
+### 同时发送 Query 和 Body
+
+```swift
+// URL 为 /orders?channel=ios&version=2，JSON 请求体为 {"productId":1001,"quantity":2}。
+func submitOrder() async throws {
+    let order = CryoEndpoint(path: "/orders", method: .post)
+    try await API.request(order, query: ["channel": "ios", "version": 2],
+                          parameters: ["productId": 1001, "quantity": 2]).success()
+}
+```
+
+普通请求和直接上传都可省略 `query`。传入原始值即可，中文、空格、加号和 & 会自动转义。路径已有的查询项保留，随后追加 `query`，最后追加按 URL 编码的 `parameters`。同名项不覆盖，数组用重复的 `key[]`。例如路径已有 `?tag=a`，再传 `query: ["tag": "b"]` 会得到 `?tag=a&tag=b`。请求体仍可传字典或 Encodable 模型。签名和重复请求判断会看到完整 URL。
+
+## 模拟普通请求与字段转换
+
+假设资料接口返回以下 JSON。沿用快速开始的成功码规则，模型从 `data` 开始读取，无需再传 `keyPath`。
+
+```json
+{"code":0,"data":{"user_id":10086,"age":"18","balance":"128.88","is_vip":1,"created_at":1735689600}}
+```
+
+```swift
+import Foundation
+import CryoRequest
+
+// 单独创建 Debug 客户端。正常客户端沿用快速开始的 API。
+let previewAPI = CryoRequest {
+    $0.baseURL = "https://api.example.com"
+    $0.responseConfig = .standard(successCodes: [0])
+    $0.stubEnabled = true
+    $0.logging.level = .off
+}
+
+// 模拟原始响应，仍会检查 HTTP 状态、业务码和模型。
+let profileEndpoint = CryoEndpoint(path: "/profile", method: .get, stub: .json(
+    #"{"code":0,"data":{"user_id":10086,"age":"18","balance":"128.88","is_vip":1,"created_at":1735689600}}"#
+))
+
+struct Profile: CryoJSONParseable, Sendable {
+    let id: String
+    let age: Int
+    let balance: Decimal
+    let isVIP: Bool
+    let createdAt: Date?
+
+    init?(json: JSON) {
+        // 金额必填，缺失或格式错误时让模型解析失败。
+        let fields = json.fields
+        guard let amount = fields.decimalIfPresent("balance") else { return nil }
+        balance = amount
+        id = fields.string("user_id")
+        age = fields.int("age", default: -1)
+        isVIP = fields.bool("is_vip")
+        createdAt = fields.date("created_at", format: .seconds)
+    }
+}
+
+func showProfile() async throws {
+    // 换成 API.request 时会访问真实接口，模型无需改写。
+    let profile = try await previewAPI.request(profileEndpoint).model(Profile.self)
+    print(profile.id, profile.age, profile.balance, profile.isVIP) // 10086 18 128.88 true
+}
+```
+
+- 默认关闭模拟。Debug 开启后，未配置 `stub` 的普通请求会失败。设置 `allowUnstubbedRequests = true` 才会放行到真实网络。Release 显式开启时拒绝普通请求。上传、下载和流式请求仍走真实网络。
+- 用 `.json("{}", status: 500)` 模拟 HTTP 错误，用 `.error(.timedOut)` 模拟超时。两者都可加 `delay: .seconds(2)`，等待时可调用 `result.cancel()`。模拟请求独立执行，仍运行预处理器，不触发真实网络重试。
+- `json.fields` 只读取当前层字面键。支持 string、int、int64、float、double、bool、decimal、date。缺失、null、格式错误或溢出时，对应的 `IfPresent` 方法返回 nil，普通方法返回指定默认值，省略时分别使用空字符串、数字 0、false 或日期 nil。合法的 0 和 false 不会被替换。
+- 布尔值接受 true、false、1、0 和对应字符串。日期可选 `.seconds`、`.milliseconds`、`.iso8601`、`.custom("yyyy-MM-dd")`（默认 UTC）。金额建议用最多 38 位有效数字的普通十进制字符串，不接受指数和非法后缀。JSON 数字已损失的精度无法恢复。
+
+原生模型也只需导入 CryoRequest 和系统框架。在 `init(from:)` 中主动转换，自动合成的 Decodable 行为不变。
+
+```swift
+// 沿用上面的响应，取到字符串 "10086" 和整数 18。
+struct ProfileSummary: Decodable, Sendable {
+    let id: String
+    let age: Int
+    enum CodingKeys: String, CodingKey { case user_id, age }
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = fields.string(.user_id)
+        age = fields.int(.age, default: -1)
+    }
+}
+```
+
 ## 取值
 
 **`keyPath` 从提取后的数据开始。** 上例已经取出 `data`，所以列表写 `"list"`，第一个名字写 `"list.0.name"`。数组下标从 0 开始。如果[响应拦截器直接取出列表](#单接口拦截)，就能省略 `keyPath`。
@@ -212,7 +297,7 @@ func readMembers() async throws {
 沿用第 3 步的成员接口。假设页面要求成员必须有整数 ID，缺少姓名时显示“未命名”。用 `CryoJSONParseable` 实现 `init?(json:)`，就能把这些规则写在模型里。
 
 ```swift
-import SwiftyJSON
+import CryoRequest
 
 struct MemberCard: CryoJSONParseable, Sendable {
     let id: Int
@@ -457,6 +542,7 @@ func loadReport() async throws -> Int {
 | 重复请求 | `duplicatePolicy: .share`、`.reject` 或 `.allow` | 沿用客户端策略，默认独立发送 |
 | 响应判断和取值 | `responseConfig: pageRule` 自定义，`.raw` 读取整包 | 沿用客户端响应规则 |
 | 错误通知 | `failureHandler: .init(...)` 自定义，`.silent` 关闭公共通知 | 沿用客户端错误处理 |
+| 模拟响应 | `stub: .error(.timedOut)` | 模拟模式下按客户端未命中策略处理，默认模式忽略 |
 | 调试说明 | `description: "公开报表"` | 留空，说明不会发给服务器 |
 
 `responseConfig` 决定何时成功、失败原因和提取哪层数据。`failureHandler` 决定失败后通知谁。只想让当前页面提示时，用 `.silent` 配合 `catch` 或 `failure`，会话失效清理仍会执行。
@@ -495,6 +581,7 @@ func uploadAvatar(_ bytes: Data) async throws -> String {
     let file = CryoUploadFile(data: bytes, name: "file",
                               fileName: "avatar.jpg", mimeType: "image/jpeg")
     let result = API.upload(.init(path: "/avatar"), file: file,
+                            query: ["channel": "ios"], // URL 追加 ?channel=ios
                             parameters: ["purpose": "avatar"])
     let uploaded = try await result.progress { print($0) }.model(UploadedFile.self)
     return uploaded.url // https://cdn.example.com/a.jpg
@@ -689,7 +776,7 @@ func loadMemberPage(_ page: Int) async throws -> [Member] {
         <ul>
           <li>接口不绑定返回类型，解码时需指定目标模型</li>
           <li>请求共享和重复拦截仅适用于普通请求</li>
-          <li>要求 Swift 6 工具链，最低支持 iOS 17</li>
+          <li>要求 Swift 6.2 工具链，最低支持 iOS 17</li>
         </ul>
       </td>
       <td valign="top">多个接口共用响应格式，部分接口有自己的规则。</td>

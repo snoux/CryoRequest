@@ -9,6 +9,11 @@ public typealias CryoParameters = [String: any Sendable]
 
 /// 客户端默认配置。单个接口可分别覆盖凭证、请求适配、响应规则和错误处理。
 public struct CryoRequestConfiguration: Sendable {
+    /// 打开普通请求模拟。默认关闭，Release 显式开启会拒绝发送。
+    public var stubEnabled = false
+    /// Debug 模拟时未配置 stub 的普通请求默认失败，设为 true 允许访问真实服务器。
+    public var allowUnstubbedRequests = false
+
     /// 普通请求、上传下载、单次流与 SSE 共用的会话。
     public var session: Session
     /// DEBUG 默认显示详细日志，Release 不输出网络日志。
@@ -122,40 +127,53 @@ public extension CryoRequest {
     /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。
+    ///   - query: 追加到 URL 的查询字段，保留同名项。
     ///   - parameters: 字典中的值须满足 Sendable 和所选编码器的要求。省略时不添加请求体。
     ///   - headers: 单次请求头。同名字段覆盖默认值，显式 Content-Type 优先于编码器。
     /// - Returns: 已启动的请求。参数编码失败通过结果对象报告。
-    func request(_ endpoint: CryoEndpoint, parameters: CryoParameters? = nil,
+    func request(_ endpoint: CryoEndpoint, query: CryoParameters? = nil, parameters: CryoParameters? = nil,
                  headers: [HTTPHeader] = []) -> CryoResult {
-        request(endpoint, payload: .dictionary(parameters), headers: headers)
+        request(endpoint, query: query, payload: .dictionary(parameters), headers: headers)
     }
 
     /// 立即开始准备并自动发送普通请求，无需订阅读取。
     /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。
+    ///   - query: 追加到 URL 的查询字段，保留同名项。
     ///   - parameters: 可编码模型。查询、表单、自定义编码要求模型的顶层为对象。
     ///   - headers: 单次请求头。同名字段覆盖默认值，显式 Content-Type 优先于编码器。
     /// - Returns: 已启动的请求。参数编码失败通过结果对象报告。
-    func request<T: Encodable>(_ endpoint: CryoEndpoint, parameters: T,
+    func request<T: Encodable>(_ endpoint: CryoEndpoint, query: CryoParameters? = nil, parameters: T,
                  headers: [HTTPHeader] = []) -> CryoResult {
         let sorted = (endpoint.duplicatePolicy ?? getConfiguration().duplicatePolicy) != .allow
-        return request(endpoint, payload: RequestParameters(parameters, sorted: sorted), headers: headers)
+        return request(endpoint, query: query, payload: RequestParameters(parameters, sorted: sorted), headers: headers)
     }
 
     /// 同步编码参数，凭证获取、预处理和传输登记异步完成。
-    private func request(_ endpoint: CryoEndpoint, payload: RequestParameters, headers: [HTTPHeader]) -> CryoResult {
+    private func request(_ endpoint: CryoEndpoint, query: CryoParameters?, payload: RequestParameters, headers: [HTTPHeader]) -> CryoResult {
         let config = getConfiguration()
         let policy = RequestPolicy(endpoint, config: config, headers: headers)
         let mode = endpoint.duplicatePolicy ?? config.duplicatePolicy
         let prepared = PreparedRequest(endpoint, config: config, headers: policy.headers,
-                                       parameters: payload, sorted: mode != .allow)
+                                       query: query, parameters: payload, sorted: mode != .allow)
         let logging = config.logging.scoped(to: endpoint)
         let handle = RequestHandle()
         let adapter = policy.makeAdapter()
         handle.start { [flights] in
             let original = try prepared.asURLRequest()
             let final = try await adapter.prepare(original)
+            if config.stubEnabled {
+                #if DEBUG
+                if let stub = endpoint.stub {
+                    try await Task.sleep(for: stub.delay)
+                    return { RequestBinding(StubProtocol.start(stub, request: final), policy.context) }
+                }
+                guard config.allowUnstubbedRequests else { throw URLError(.resourceUnavailable) }
+                #else
+                throw URLError(.unsupportedURL)
+                #endif
+            }
             let key = FlightKey(final, endpoint, config, policy, mode)
             return {
                 try flights.join(key, policy: policy) {

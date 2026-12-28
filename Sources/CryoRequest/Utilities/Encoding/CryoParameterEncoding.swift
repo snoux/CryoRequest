@@ -72,11 +72,13 @@ enum RequestParameters {
 struct PreparedRequest: URLRequestConvertible {
     private let result: Result<URLRequest, Error>
 
+    /// 先追加独立查询项，再让接口编码器处理 parameters，保证签名和去重使用同一请求。
     init(_ endpoint: CryoEndpoint, config: CryoRequestConfiguration,
-         headers: HTTPHeaders, parameters: RequestParameters, sorted: Bool = false) {
+         headers: HTTPHeaders, query: CryoParameters? = nil, parameters: RequestParameters, sorted: Bool = false) {
         result = Result {
             var request = try URLRequest(url: endpoint.fullURL(with: config.baseURL),
                                          method: endpoint.method, headers: headers)
+            request = try URLEncoding.queryString.encode(request, with: query)
             request.timeoutInterval = endpoint.timeout > 0 ? endpoint.timeout : config.defaultTimeout
             let encoded = try endpoint.encoding.encode(request, method: endpoint.method, parameters: parameters, sorted: sorted)
             guard HTTPOrigin(encoded.url) == HTTPOrigin(request.url) else { throw URLError(.badURL) }

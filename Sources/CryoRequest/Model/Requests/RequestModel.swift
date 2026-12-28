@@ -27,6 +27,8 @@ public struct CryoEndpoint: Sendable {
     let identity = UUID()
     /// 接口路径，如 `/user/info`。
     var path: String
+    /// 仅模拟模式使用，默认未配置。
+    let stub: CryoStub?
     
     /// 是否拼接 baseURL（true 时使用配置的基础 URL 拼接 path）
     var useBaseURL: Bool = true
@@ -61,15 +63,17 @@ public struct CryoEndpoint: Sendable {
     ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
     ///   - description: 接口说明，不会发送到服务端。
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
                 duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
-                failureHandler: CryoFailureHandler = .inherited, description: String = "") {
+                failureHandler: CryoFailureHandler = .inherited, description: String = "", stub: CryoStub? = nil) {
         self.duplicatePolicy = duplicatePolicy
         self.path = path
+        self.stub = stub
         self.useBaseURL = useBaseURL
         self.method = method
         self.encoding = encoding
@@ -92,6 +96,7 @@ public struct CryoEndpoint: Sendable {
     ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
     ///   - description: 接口说明，不会发送到服务端。
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
@@ -99,10 +104,10 @@ public struct CryoEndpoint: Sendable {
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
                 duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
-                failureHandler: CryoFailureHandler = .inherited, description: String = "") {
+                failureHandler: CryoFailureHandler = .inherited, description: String = "", stub: CryoStub? = nil) {
         self.init(path: path, useBaseURL: useBaseURL, method: method, encoding: encoding, timeout: timeout,
                   requestAdapter: requestAdapter, duplicatePolicy: duplicatePolicy, responseConfig: responseConfig,
-                  failureHandler: failureHandler, description: description)
+                  failureHandler: failureHandler, description: description, stub: stub)
         credentials = authSession
     }
 
@@ -118,6 +123,7 @@ public struct CryoEndpoint: Sendable {
     ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
     ///   - description: 接口说明，不会发送到服务端。
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
@@ -125,10 +131,10 @@ public struct CryoEndpoint: Sendable {
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
                 duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
-                failureHandler: CryoFailureHandler = .inherited, description: String = "") {
+                failureHandler: CryoFailureHandler = .inherited, description: String = "", stub: CryoStub? = nil) {
         self.init(path: path, useBaseURL: useBaseURL, method: method, encoding: encoding, timeout: timeout,
                   requestAdapter: requestAdapter, duplicatePolicy: duplicatePolicy, responseConfig: responseConfig,
-                  failureHandler: failureHandler, description: description)
+                  failureHandler: failureHandler, description: description, stub: stub)
         shouldSendToken = sendToken
     }
 
@@ -145,6 +151,7 @@ public struct CryoEndpoint: Sendable {
     ///   - duplicatePolicy: 普通请求去重策略。省略时继承客户端设置，.allow 强制独立发送。
     ///   - responseConfig: 独立业务规则，.raw 不拆包装。
     ///   - failureHandler: 独立错误处理，.silent 保留失效清理但不通知全局。
+    ///   - stub: 当前接口的模拟结果，需客户端开启模拟。
     ///   - description: 接口说明，不会发送到服务端。
     public init(path: String, useBaseURL: Bool = true, method: HTTPMethod = .post,
                 encoding: CryoParameterEncoding = .automatic, timeout: TimeInterval = 0,
@@ -153,10 +160,10 @@ public struct CryoEndpoint: Sendable {
                 requestAdapter: CryoRequestAdapter = CryoInheritedConfiguration.shared,
                 duplicatePolicy: CryoDuplicatePolicy? = nil,
                 responseConfig: CryoResponseConfigurable = CryoInheritedConfiguration.shared,
-                failureHandler: CryoFailureHandler = .inherited, description: String = "") {
+                failureHandler: CryoFailureHandler = .inherited, description: String = "", stub: CryoStub? = nil) {
         self.init(path: path, useBaseURL: useBaseURL, method: method, encoding: encoding, timeout: timeout,
                   requestAdapter: requestAdapter, duplicatePolicy: duplicatePolicy, responseConfig: responseConfig,
-                  failureHandler: failureHandler, description: description)
+                  failureHandler: failureHandler, description: description, stub: stub)
         shouldSendToken = sendToken
         credentials = authSession
     }

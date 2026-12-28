@@ -1,5 +1,5 @@
 {
-  "originHash" : "37c6bb5abbb57745510df110281c671d63fcb696eb089831da830d4f9e2a294e",
+  "originHash" : "1c6b60a0931deac3d48602f4fba8d3ca306da63b46ed37819c64c0cfe8579de9",
   "pins" : [
     {
       "identity" : "alamofire",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "513364f870f6bfc468f9d2ff0a95caccc10044c5",
         "version" : "5.10.2"
+      }
+    },
+    {
+      "identity" : "cryoutility",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/snoux/CryoUtility.git",
+      "state" : {
+        "revision" : "e444a90632890b77a7d474f5624d8020a18255f6",
+        "version" : "3.0.0"
       }
     },
     {
