@@ -6,7 +6,9 @@
 
 - Debug 普通请求可通过 stubEnabled 开启模拟。默认未命中即失败，Release 显式开启时拒绝发送普通请求。
 - 普通请求与直接上传新增 query。路径、query、URL 编码的 parameters 按顺序追加，同名键全部保留。
-- 仅依赖 CryoUtility 3.x 的 CryoCore。通过 json.fields 或原生解码容器主动转换字段。原有 JSON 路径方法保持不变。旧 jsonModel、jsonModels 可迁移至 model、models，自定义解析和含点号的字面键用 map。
+- 仅依赖 CryoUtility 3.x 的 CryoCore。JSON 和原生解码容器共用字段转换规则。
+- **不兼容变更**：移除开发版的 `json.fields`，直接写 `json.int("age")`，字符串 "18" 也会得到 18。string、int、double、bool 的默认值参数从 `defaultValue:` 改为 `default:`，可选方法从 `optionalInt` 等改为 `intIfPresent` 等。空字符串保留原值。需要严格匹配类型时可使用 `json["age"].int`。
+- 旧 jsonModel、jsonModels 可迁移至 model、models，自定义解析和含点号的字面键用 map。
 
 ### 升级前检查
 

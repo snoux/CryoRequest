@@ -113,6 +113,23 @@ final class NextVersionTests: XCTestCase {
         XCTAssertEqual(counts["/miss"].intValue, 0)
     }
 
+    /// 直接通过 JSON 读取标量，保留有效空串、零、false 和字面键。
+    func testDirectFieldConversions() {
+        let json = JSON(parseJSON: #"{"id":7,"age":"18","flag":0,"name":"","a.b":"3.5","price":"12x","missing":null}"#)
+        XCTAssertEqual(json.string("id"), "7")
+        XCTAssertEqual(json.string("name", default: "匿名"), "")
+        XCTAssertEqual(json.int("age"), 18)
+        XCTAssertEqual(json.int64IfPresent("age"), 18)
+        XCTAssertEqual(json.float("a.b"), 3.5)
+        XCTAssertEqual(json.doubleIfPresent("a.b"), 3.5)
+        XCTAssertFalse(json.bool("flag", default: true))
+        XCTAssertEqual(json.int("flag", default: -1), 0)
+        XCTAssertNil(json.decimalIfPresent("price"))
+        XCTAssertNil(json.stringIfPresent("missing"))
+        XCTAssertEqual(json.int("absent", default: -1), -1)
+        XCTAssertEqual(json["age"].string, "18")
+    }
+
     #if DEBUG
     /// 两种模型使用同一份业务对象，缺失值、合法零和金额保持一致。
     private struct Fields: CryoJSONParseable, Equatable {
@@ -122,12 +139,12 @@ final class NextVersionTests: XCTestCase {
         let vip: Bool
         let date: Date?
         init?(json: JSON) {
-            guard let amount = json.fields.decimalIfPresent("balance") else { return nil }
-            id = json.fields.string("user_id")
-            age = json.fields.int("age", default: -1)
+            guard let amount = json.decimalIfPresent("balance") else { return nil }
+            id = json.string("user_id")
+            age = json.int("age", default: -1)
             balance = amount
-            vip = json.fields.bool("vip", default: true)
-            date = json.fields.date("created", format: .seconds)
+            vip = json.bool("vip", default: true)
+            date = json.date("created", format: .seconds)
         }
     }
 

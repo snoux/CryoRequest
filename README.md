@@ -225,13 +225,12 @@ struct Profile: CryoJSONParseable, Sendable {
 
     init?(json: JSON) {
         // 金额必填，缺失或格式错误时让模型解析失败。
-        let fields = json.fields
-        guard let amount = fields.decimalIfPresent("balance") else { return nil }
+        guard let amount = json.decimalIfPresent("balance") else { return nil }
         balance = amount
-        id = fields.string("user_id")
-        age = fields.int("age", default: -1)
-        isVIP = fields.bool("is_vip")
-        createdAt = fields.date("created_at", format: .seconds)
+        id = json.string("user_id")
+        age = json.int("age", default: -1)
+        isVIP = json.bool("is_vip")
+        createdAt = json.date("created_at", format: .seconds)
     }
 }
 
@@ -244,7 +243,7 @@ func showProfile() async throws {
 
 - 默认关闭模拟。Debug 开启后，未配置 `stub` 的普通请求会失败。设置 `allowUnstubbedRequests = true` 才会放行到真实网络。Release 显式开启时拒绝普通请求。上传、下载和流式请求仍走真实网络。
 - 用 `.json("{}", status: 500)` 模拟 HTTP 错误，用 `.error(.timedOut)` 模拟超时。两者都可加 `delay: .seconds(2)`，等待时可调用 `result.cancel()`。模拟请求独立执行，仍运行预处理器，不触发真实网络重试。
-- `json.fields` 只读取当前层字面键。支持 string、int、int64、float、double、bool、decimal、date。缺失、null、格式错误或溢出时，对应的 `IfPresent` 方法返回 nil，普通方法返回指定默认值，省略时分别使用空字符串、数字 0、false 或日期 nil。合法的 0 和 false 不会被替换。
+- 用 `json.int("age")` 等方法直接转换当前层的字段。键名中的点号按普通字符处理。支持 string、int、int64、float、double、bool、decimal、date。缺失、null、格式错误或溢出时，对应的 `IfPresent` 方法返回 nil，普通方法返回指定默认值，省略时分别使用空字符串、数字 0、false 或日期 nil。合法的空字符串、0 和 false 不会被替换。
 - 布尔值接受 true、false、1、0 和对应字符串。日期可选 `.seconds`、`.milliseconds`、`.iso8601`、`.custom("yyyy-MM-dd")`（默认 UTC）。金额建议用最多 38 位有效数字的普通十进制字符串，不接受指数和非法后缀。JSON 数字已损失的精度无法恢复。
 
 原生模型也只需导入 CryoRequest 和系统框架。在 `init(from:)` 中主动转换，自动合成的 Decodable 行为不变。
