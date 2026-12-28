@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/snoux/CryoUtility.git",
       "state" : {
-        "revision" : "0a4e408e301208b44972648e5a4347e63601f4f0",
+        "revision" : "96904dc7ffa8b731bf403b42f821330054741064",
         "version" : "3.0.0"
       }
     },

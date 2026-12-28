@@ -12,6 +12,8 @@
 
 ### 升级前检查
 
+CryoUtility 3.0.0 更新过同名标签。本分支的 `Package.resolved` 已锁定到 `96904dc`。宿主工程使用自己的锁文件，升级时请检查其中 `cryoutility` 对应的提交。只接入 CryoRequest 时仍只链接 CryoCore。
+
 **所有普通请求准备完成后会自动发送。** 2.0.0 配合 Alamofire 5.10.2 默认 Session 时，未订阅读取的 `.allow` 可能停留在初始化状态，另外两种策略会启动。本版统一启动时机。请检查预先创建写请求的代码，避免下单、删除、扣款等操作提前提交。
 
 **开发版最低工具链升级至 Swift 6.2。** SDK 默认启用 Swift 6 语言模式，最低系统仍为 iOS 17、macOS 14、tvOS 17、watchOS 10。App 可以继续使用 Swift 5 语言模式。
