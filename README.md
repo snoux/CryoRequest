@@ -1,3 +1,5 @@
+![CryoRequest — SWIFT NETWORKING SDK](./assets/cover.svg)
+
 # CryoRequest
 
 CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await 和回调。
