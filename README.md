@@ -1,3 +1,5 @@
+![CryoRequest — SWIFT NETWORKING SDK](./assets/cover.svg)
+
 # CryoRequest
 
 **2.0.0 正式版** · Swift 网络请求库，基于 Alamofire 和 SwiftyJSON。2.0 系列由开发者借助 AI 迭代升级。
