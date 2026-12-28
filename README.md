@@ -1,8 +1,13 @@
 # CryoRequest
 
-Swift 网络请求库。发请求、取 JSON、解码模型，也支持统一拦截、上传下载和 SSE 订阅。
+CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await 和回调。
 
-[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志)
+- **统一处理响应**　业务码、错误信息和数据层级配置一次，特殊接口可单独覆盖。
+- **多次取值**　复用同一份响应，无需重复请求。
+- **按接口处理重复请求**　查询可共享结果，提交可拦截重复请求。
+- **管理文件传输和实时订阅**　上传下载队列可限制并发数，SSE 订阅支持自动重连。
+
+[快速开始](#快速开始) · [按模块组织接口](#按模块组织接口) · [传参](#传参) · [取值](#取值) · [响应规则](#响应规则) · [单接口拦截](#单接口拦截) · [单接口配置](#单接口配置) · [拦截与登录](#拦截与登录) · [共享与取消](#共享与取消) · [上传下载](#上传下载) · [任务队列](#任务队列) · [流式请求](#流式请求) · [日志](#日志) · [Alamofire 封装框架对比](#alamofire-封装框架对比)
 
 ## 快速开始
 
@@ -99,17 +104,17 @@ enum BookAPI {
     /// 图书模块的公共路径
     private static let basePath = "/books"
 
-    /// "search" 和 "/search" 都生成 "/books/search"。
+    /// "/search" 和 "search" 都生成 "/books/search"。
     private static func path(_ route: String) -> String {
         let suffix = route.drop(while: { $0 == "/" })
         return suffix.isEmpty ? basePath : "\(basePath)/\(suffix)"
     }
 
     /// 按书名搜索图书，GET /books/search
-    static let search = CryoEndpoint(path: path("search"), method: .get)
+    static let search = CryoEndpoint(path: path("/search"), method: .get)
 
     /// 新书列表，GET /books/new
-    static let newArrivals = CryoEndpoint(path: path("new"), method: .get)
+    static let newArrivals = CryoEndpoint(path: path("/new"), method: .get)
 }
 
 extension CryoEndpoint {
@@ -471,9 +476,9 @@ let submit = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
 | --- | --- |
 | `.allow` | 每次独立发送 |
 | `.share` | 共用一次传输，各自取值和取消 |
-| `.reject` | 后来的请求返回 `.duplicate` |
+| `.reject` | 拦截后来的相同请求，返回重复请求错误（`.duplicate`） |
 
-同一客户端按预处理后的实际请求比较，Token、签名或参数不同会分开发送。传输结束后再调用会重新发送。共享请求的同一公共错误只通知一次，各自仍能处理失败。上传、下载和流式请求独立发送。
+同一客户端按预处理后的实际请求比较，Token、签名或参数不同会分开发送。传输结束后再调用会重新发送。共享请求的同一公共错误只通知一次，各自仍能处理失败。使用自定义编码、Session 拦截器或无法识别凭证版本时，普通请求也会独立发送。上传、下载和流式请求独立发送。
 
 用 `result.cancel()` 取消当前调用，准备期间也能用。共享时最后一个订阅者取消才会停止传输。已送达服务器的操作无法通过取消撤回。
 
@@ -559,16 +564,219 @@ func watchMessages() -> CryoSSEClient {
 
 ## 日志
 
-Debug 默认显示请求详情，Release 关闭网络日志。创建客户端时设置 `config.logging.level`。
+Debug 构建默认使用 `.debug`。Release 构建不输出网络日志，即使手动设置为 `.debug` 也不会打印。
 
-| 等级 | 输出 |
-| --- | --- |
-| `.debug` | 请求头、参数、响应和耗时 |
-| `.info` | 单行摘要 |
-| `.error` | 失败详情 |
-| `.metadata` | 隐藏路径和正文的摘要 |
-| `.off` | 关闭 |
+下面沿用快速开始的成员列表。修改 `logging.level` 即可切换输出级别。
 
-用 `config.logging.sensitiveKeys = ["phone", "address"]` 补充脱敏字段。路径或正文含敏感信息时，选 `.metadata` 或 `.off`。
+```swift
+// 将示例域名和成功码换成自己服务的配置。
+let logAPI = CryoRequest {
+    $0.baseURL = "https://api.example.com"
+    $0.responseConfig = .standard(successCodes: [0])
+    $0.logging.level = .debug          // 可换成 .info、.error、.metadata 或 .off
+    $0.logging.showHeaders = false    // 隐藏请求头，默认显示
+}
+
+func loadMemberPage(_ page: Int) async throws -> [Member] {
+    // description 方便在日志中识别接口，不会发给服务器。
+    let endpoint = CryoEndpoint(path: "/members", method: .get, description: "成员列表")
+    return try await logAPI.request(endpoint, parameters: ["page": page])
+        .models(Member.self, keyPath: "list")
+}
+```
+
+以下是本地模拟的控制台输出。先请求第 1 页，返回快速开始中的成员数据。再请求第 0 页，返回 `{"code":4001,"message":"页码无效","data":null}`。两次 HTTP 状态都是 200。请求 ID、完成时间和耗时会随运行变化。
+
+### `.debug` 查看请求和响应详情
+
+成功和失败都会打印。下面展示第 1 页的日志。查询参数单独列出，响应中的姓名按原值显示。
+
+```text
+━━━━━━━━ CryoRequest ━━━━━━━━
+🟢 请求成功 成员列表 GET https://api.example.com/members HTTP 200 3ms
+完成时间 03:15:55.032 · ID B5191716-B199-407F-9DE4-D974B4BFBB89
+参数编码 Query
+📤 查询参数
+{
+  "page" : "1"
+}
+📥 响应数据 application/json
+{
+  "code" : 0,
+  "data" : {
+    "list" : [
+      {
+        "id" : 1,
+        "name" : "小明"
+      },
+      {
+        "id" : 2,
+        "name" : "小林"
+      }
+    ],
+    "total" : 2
+  },
+  "message" : "成功"
+}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+### `.info` 每次请求只看一行
+
+不打印请求头、参数和正文。第二行的业务码可以帮助定位 HTTP 成功但业务失败的请求。
+
+```text
+[CryoRequest] 🟢 请求成功 成员列表 GET https://api.example.com/members HTTP 200 0ms
+[CryoRequest] 🟠 业务失败 成员列表 GET https://api.example.com/members HTTP 200 0ms · 错误类型 business · 业务码 4001
+```
+
+### `.error` 只看失败详情
+
+第 1 页成功时没有输出，第 0 页业务失败时打印以下内容。主动取消不会打印。
+
+```text
+━━━━━━━━ CryoRequest ━━━━━━━━
+🟠 业务失败 成员列表 GET https://api.example.com/members HTTP 200 0ms
+完成时间 03:13:09.791 · ID 457D44FF-F5F9-475C-B562-3182955C634A
+参数编码 Query
+错误类型 business
+业务码 4001
+错误描述 页码无效
+📤 查询参数
+{
+  "page" : "0"
+}
+📥 响应数据 application/json
+{
+  "code" : 4001,
+  "data" : null,
+  "message" : "页码无效"
+}
+━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+### `.metadata` 隐藏路径和正文
+
+只显示请求 ID、方法、主机、HTTP 状态和耗时。仅凭这两行无法判断哪次业务失败。
+
+```text
+[CryoRequest 7AFDBC0C-01D9-4CB8-BA69-6851D12BC624] GET api.example.com HTTP 200 0ms
+[CryoRequest 2DE398CA-E9B2-4463-B16B-F8C291D589AC] GET api.example.com HTTP 200 0ms
+```
+
+### `.off` 关闭日志
+
+两次请求都没有日志输出。调用方仍可正常读取结果或捕获错误。
+
+## Alamofire 封装框架对比
+
+<table>
+  <thead>
+    <tr><th>框架</th><th>优点</th><th>局限</th><th>适合场景</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th valign="top">CryoRequest</th>
+      <td valign="top">
+        <ul>
+          <li>统一校验业务码和提取数据，单个接口可覆盖默认规则</li>
+          <li>同一份响应可多次取值，按需选择解析方式</li>
+          <li>按接口共享请求或拦截重复提交</li>
+          <li>内置上传下载队列和 SSE 自动重连</li>
+        </ul>
+      </td>
+      <td valign="top">
+        <ul>
+          <li>接口不绑定返回类型，解码时需指定目标模型</li>
+          <li>请求共享和重复拦截仅适用于普通请求</li>
+          <li>要求 Swift 6 工具链，最低支持 iOS 17</li>
+        </ul>
+      </td>
+      <td valign="top">多个接口共用响应格式，部分接口有自己的规则。</td>
+    </tr>
+    <tr>
+      <th valign="top"><a href="https://github.com/Moya/Moya/blob/master/docs/Examples/Basic.md">Moya</a></th>
+      <td valign="top">
+        <ul>
+          <li>用枚举关联值约束每个接口的入参</li>
+          <li>通过插件复用请求和响应处理逻辑</li>
+          <li>支持用样例数据模拟响应</li>
+        </ul>
+      </td>
+      <td valign="top">
+        <ul>
+          <li>新增接口时需维护路径、方法、任务等属性</li>
+          <li>业务码和数据提取规则需自行实现</li>
+          <li>合并请求后，各调用方仍会收到结果，防止重复跳转需另行处理</li>
+        </ul>
+      </td>
+      <td valign="top">集中管理接口，在后端就绪前用模拟数据开发页面。</td>
+    </tr>
+    <tr>
+      <th valign="top"><a href="https://github.com/MLSDev/TRON">TRON</a></th>
+      <td valign="top">
+        <ul>
+          <li>发送前明确成功模型和错误类型</li>
+          <li>支持自定义响应解析</li>
+          <li>支持模拟网络响应</li>
+        </ul>
+      </td>
+      <td valign="top">
+        <ul>
+          <li>同一请求需要返回不同类型时，需调整请求定义或额外转换</li>
+          <li>服务端错误格式不统一时，需适配不同的错误模型或解析规则</li>
+        </ul>
+      </td>
+      <td valign="top">接口结构稳定，希望调用方直接拿到约定的模型。</td>
+    </tr>
+    <tr>
+      <th valign="top"><a href="https://github.com/RxSwiftCommunity/RxAlamofire">RxAlamofire</a></th>
+      <td valign="top">
+        <ul>
+          <li>将网络响应转为 RxSwift 可观察序列</li>
+          <li>可组合输入事件与网络请求</li>
+          <li>可订阅上传下载进度</li>
+        </ul>
+      </td>
+      <td valign="top">
+        <ul>
+          <li>需要引入 RxSwift 并管理订阅生命周期</li>
+          <li>接口组织方式需自行设计</li>
+          <li>业务码和错误提示规则需自行实现</li>
+        </ul>
+      </td>
+      <td valign="top">已有 RxSwift 数据流，需要把搜索输入、请求和界面更新串起来。</td>
+    </tr>
+  </tbody>
+</table>
+
+### 同一份响应，Moya 和 CryoRequest 怎么取值？
+
+沿用快速开始的成员列表。即使 HTTP 返回 200，也要先检查 `code == 0`，失败时显示 `message`。
+
+- **Moya** 的 [`Response.map`](https://github.com/Moya/Moya/blob/master/Sources/Moya/Response.swift) 也支持按路径解码。从原始响应读取成员时用 `atKeyPath: "data.list"`。多个接口都要检查 `code` 时，可以把判断放进共用的响应处理逻辑。
+- **CryoRequest** 把这一步写进客户端的 `responseConfig`。校验成功后，取值起点已经是 `data`，所以用 `keyPath: "list"` 读成员，用 `keyPath: "total"` 读人数。复用同一个请求结果即可，见[取值](#取值)。
+
+### 两个页面同时请求成员列表，会发几次？
+
+默认都发 **2 次**。如果第一次请求还在进行，两个页面想共用一次查询，可以这样设置：
+
+- **Moya** 在同一个 Provider 上开启 [`trackInflights`](https://github.com/Moya/Moya/blob/master/Sources/Moya/MoyaProvider%2BInternal.swift)。两个请求的 `Endpoint` 相同时只发 **1 次**，两个页面都收到结果。
+- **CryoRequest** 给成员列表接口设 `.share`。同一客户端预处理后的请求匹配时只发 **1 次**，两个页面可以各自取值和取消。若签名不同，仍发 **2 次**。
+
+### 连点两次提交，第二次会怎样？
+
+假设第一次提交还在进行，两次请求相同。默认情况下，两个框架都会发送第二次请求。
+
+- **Moya** 开启 `trackInflights` 后，第二次调用也会收到第一次提交的结果。如果需要单独提示“请勿重复提交”，可以在页面或业务层判断提交状态。
+- **CryoRequest** 给提交接口设 `.share` 也能让两次调用共用结果。如果只希望一次调用处理提交结果，建议用 `.reject`，避免两个成功回调都触发页面跳转。
+
+**`.duplicate` 表示 SDK 拦截了重复请求。** 使用 `.reject` 时，如果同一客户端已有相同请求正在进行，SDK 不会发送第二次请求。第二次调用读取结果时会得到 `CryoFailure`，其中 `kind == .duplicate`，默认错误描述为“相同请求正在处理中”。SDK 不会弹出 Toast，App 可以根据 `kind` 自定义提示或不显示。第一次请求照常执行，提交是否成功以它的结果为准。
+
+以创建订单为例，建议这样分工：
+
+- **页面** 在提交时禁用按钮并显示“提交中”。收到 `.duplicate` 时继续等待原请求，避免误报“下单失败”或提前恢复按钮。
+- **SDK** 用 `.reject` 拦截同时进行的相同请求。签名不同或原请求已经结束时，新请求仍会发出。详见[共享与取消](#共享与取消)。
+- **服务端** 和客户端约定每次下单的唯一标识。客户端超时重试时沿用这个标识，服务端据此保证只创建一笔订单，这就是幂等。
 
 [更新记录与迁移说明](CHANGELOG.md)
