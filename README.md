@@ -15,7 +15,17 @@ CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await �
 
 1. 在 Xcode 选择 **File → Add Package Dependencies**。
 2. 输入 `https://github.com/snoux/CryoRequest.git`。使用本地源码时选 **Add Local**。
-3. 把 `CryoRequest` 添加到 App target。SwiftPM 会自动引入 Alamofire、SwiftyJSON 和 [CryoUtility](https://github.com/snoux/CryoUtility) 的 CryoCore 产品，无需添加完整工具模块。
+3. 把 `CryoRequest` 添加到 App target。SwiftPM 会自动引入 Alamofire、SwiftyJSON 和 CryoCore。
+
+**还需要添加 CryoUtility 吗？** 只做请求和模型解析时，导入 `CryoRequest` 就够了。
+
+| 需要的功能 | 由谁提供 | 如何接入 |
+| --- | --- | --- |
+| 请求、响应判断、模型解析、`json.int("age")` 等 SwiftyJSON 取值方法 | CryoRequest | `import CryoRequest` |
+| 字段类型转换、Decimal 和日期解析、原生 Decodable 容器取值 | CryoCore | CryoRequest 已包含，无需额外导入 |
+| 金额展示、日期运算、单位换算、字符串校验、颜色、坐标和设备工具 | CryoUtility 完整版 | 另选 `CryoUtility` 产品，使用 `import CryoUtility` |
+
+需要完整版时，在 Xcode 添加 `https://github.com/snoux/CryoUtility.git`，选择兼容的 3.x 版本。两个库共用一份 CryoCore。[查看产品功能对照](https://github.com/snoux/CryoUtility#选择产品)。
 
 要求 Swift 6.2+ 工具链，支持 iOS 17+、macOS 14+、tvOS 17+、watchOS 10+。
 
