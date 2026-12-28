@@ -1,0 +1,18 @@
+name: Refresh develop docs
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'Sources/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+
+permissions: {}
+
+# Pages 只允许 main 部署。通知默认分支从两个分支的最新源码重新构建。
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Refresh DocC for $GITHUB_SHA"
