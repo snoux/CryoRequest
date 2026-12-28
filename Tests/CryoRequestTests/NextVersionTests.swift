@@ -128,6 +128,18 @@ final class NextVersionTests: XCTestCase {
         XCTAssertNil(json.stringIfPresent("missing"))
         XCTAssertEqual(json.int("absent", default: -1), -1)
         XCTAssertEqual(json["age"].string, "18")
+        // 单值转换和 JSON 取值共用规则，不需要创建中间对象。
+        XCTAssertEqual(10086.string, "10086")
+        XCTAssertEqual("18".int, json.intIfPresent("age"))
+        XCTAssertEqual("128.88".decimal?.description, "128.88")
+        XCTAssertEqual("1".bool, true)
+        XCTAssertEqual("3.14".double, 3.14)
+        let mixed = JSON(parseJSON: #"{"active":true,"items":[],"meta":{},"id":9007199254740993}"#)
+        XCTAssertEqual(mixed.string("active"), "true")
+        XCTAssertEqual(mixed.boolIfPresent("active"), true)
+        XCTAssertEqual(mixed.string("id"), "9007199254740993")
+        XCTAssertNil(mixed.stringIfPresent("items"))
+        XCTAssertNil(mixed.stringIfPresent("meta"))
     }
 
     #if DEBUG

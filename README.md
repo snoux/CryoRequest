@@ -256,6 +256,18 @@ func showProfile() async throws {
 - 用 `json.int("age")` 等方法直接转换当前层的字段。键名中的点号按普通字符处理。支持 string、int、int64、float、double、bool、decimal、date。缺失、null、格式错误或溢出时，对应的 `IfPresent` 方法返回 nil，普通方法返回指定默认值，省略时分别使用空字符串、数字 0、false 或日期 nil。合法的空字符串、0 和 false 不会被替换。
 - 布尔值接受 true、false、1、0 和对应字符串。日期可选 `.seconds`、`.milliseconds`、`.iso8601`、`.custom("yyyy-MM-dd")`（默认 UTC）。金额建议用最多 38 位有效数字的普通十进制字符串，不接受指数和非法后缀。JSON 数字已损失的精度无法恢复。
 
+已经拿到单个值时，可以直接转换，不需要创建模型或额外导入工具库。
+
+```swift
+// 单值转换返回可选值。用 ?? 指定转换失败时的默认值。
+let userID = 10086.string          // "10086"
+let age = "18".int ?? 0           // 18
+let balance = "128.88".decimal     // 128.88
+let enabled = "1".bool ?? false   // true
+let score = "3.14".double         // 3.14
+let invalid = "18岁".int          // nil
+```
+
 原生模型也只需导入 CryoRequest 和系统框架。在 `init(from:)` 中主动转换，自动合成的 Decodable 行为不变。
 
 ```swift

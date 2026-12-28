@@ -4,9 +4,15 @@ import Foundation
 
 /// 从当前 JSON 对象按字面键读取并转换标量，键中的点号不表示路径。
 public extension JSON {
+    /// 保留字符串原文，数字和布尔值通过 CryoCore 转成文本。容器和 null 不参与转换。
+    private func scalarText(_ key: String) -> String? {
+        let value = self[key].object
+        return (value as? String) ?? (value as? NSNumber)?.string
+    }
+
     /// 将指定字段转换为 String，缺失、null 或格式错误时返回 nil。
     func stringIfPresent(_ key: String) -> String? {
-        CryoField(self[key].object).string
+        scalarText(key)
     }
 
     /// 读取 String，仅在转换失败时使用默认值 ""。
@@ -16,7 +22,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Int，缺失、null 或格式错误时返回 nil。
     func intIfPresent(_ key: String) -> Int? {
-        CryoField(self[key].object).int
+        scalarText(key)?.int
     }
 
     /// 读取 Int，仅在转换失败时使用默认值 0。
@@ -26,7 +32,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Int64，缺失、null 或格式错误时返回 nil。
     func int64IfPresent(_ key: String) -> Int64? {
-        CryoField(self[key].object).int64
+        scalarText(key)?.int64
     }
 
     /// 读取 Int64，仅在转换失败时使用默认值 0。
@@ -36,7 +42,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Float，缺失、null 或格式错误时返回 nil。
     func floatIfPresent(_ key: String) -> Float? {
-        CryoField(self[key].object).float
+        scalarText(key)?.float
     }
 
     /// 读取 Float，仅在转换失败时使用默认值 0。
@@ -46,7 +52,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Double，缺失、null 或格式错误时返回 nil。
     func doubleIfPresent(_ key: String) -> Double? {
-        CryoField(self[key].object).double
+        scalarText(key)?.double
     }
 
     /// 读取 Double，仅在转换失败时使用默认值 0。
@@ -56,7 +62,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Bool，缺失、null 或格式错误时返回 nil。
     func boolIfPresent(_ key: String) -> Bool? {
-        CryoField(self[key].object).bool
+        scalarText(key)?.bool
     }
 
     /// 读取 Bool，仅在转换失败时使用默认值 false。
@@ -66,7 +72,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Decimal，缺失、null 或格式错误时返回 nil。
     func decimalIfPresent(_ key: String) -> Decimal? {
-        CryoField(self[key].object).decimal
+        scalarText(key)?.decimal
     }
 
     /// 读取 Decimal，仅在转换失败时使用默认值 0。
@@ -76,7 +82,7 @@ public extension JSON {
 
     /// 将指定字段转换为 Date，缺失、null 或格式错误时返回 nil。
     func dateIfPresent(_ key: String, format: CryoDateFormat) -> Date? {
-        CryoField(self[key].object).date(format: format)
+        scalarText(key)?.date(format: format)
     }
 
     /// 读取 Date，仅在转换失败时使用默认值（默认 nil）。
