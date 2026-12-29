@@ -51,8 +51,9 @@ public struct CryoSSEConfiguration: Sendable {
     }
 
     /// 读取 HTTP Retry-After 的秒数或 GMT 日期，防止恶意超长等待造成纳秒转换溢出。
+    /// Parse Retry-After as seconds or a GMT date. Clamp to one day and return zero for invalid values.
     /// - Parameter response: 需要重连的 HTTP 响应。
-    /// - Returns: 0 到 86400 秒，无有效值时返回 0。
+    /// - Returns: 0 到 86400 秒，无有效值时返回 0。 A delay from 0 to 86,400 seconds, or zero for invalid input.
     static func retryAfter(_ response: HTTPURLResponse) -> TimeInterval {
         guard let value = response.value(forHTTPHeaderField: "Retry-After") else { return 0 }
         if let seconds = UInt64(value) { return min(86400, Double(seconds)) }

@@ -2,8 +2,10 @@ import Foundation
 import SwiftyJSON
 
 /// 从业务数据的根节点开始逐段访问对象或数组。不存在的字段和显式 null 分开处理。
+/// Traverse keys and indices from the extracted root. Distinguish missing fields from explicit null.
 enum BusinessPath {
     /// 返回选中节点的 JSON 编码，字符串保留引号。nil 路径直接返回提取后的原字节。
+    /// Encode the selected node as JSON, retaining string quotes. A nil path returns the extracted bytes unchanged.
     static func select(_ data: Data, path: String?) throws -> Data {
         guard let path else { return data }
         var node = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
@@ -125,6 +127,7 @@ public extension CryoResult {
     }
 
     /// 先选择业务节点，再在同一后台队列转换模型，主队列交付结果。
+    /// Select and transform the node on a background queue, then deliver callbacks on the main queue.
     private func selected<T>(_ path: String?, transform: @escaping @Sendable (Data) throws -> sending T,
                              success: Delivery<T>, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void) -> Self {
         handleInterceptedResponse(completeData: false, path: path, transform: {
@@ -134,6 +137,7 @@ public extension CryoResult {
     }
 
     /// 复用回调路径，在等待者取消时只释放自己的读取。
+    /// Reuse the callback path and release only this reader on cancellation.
     private func selectedAsync<T>(_ path: String?, transform: @escaping @Sendable (Data) throws -> sending T) async throws -> sending T {
         try await awaitResponse { continuation in
             _ = selected(path, transform: transform, success: .waiter(continuation),
@@ -143,8 +147,10 @@ public extension CryoResult {
 }
 
 /// 新模型入口严格检查数组形状和每个元素，旧接口仍保留过滤行为。
+/// Validate every array element in the new model API. Legacy readers retain filtering behavior.
 enum BusinessModel {
     /// 解析单个手动模型，拒绝初始化失败的值。
+    /// Reject a model whose custom initializer fails.
     static func decode<T: CryoJSONParseable & Sendable>(_ type: T.Type, json: JSON) throws -> T {
         guard let model = T(json: json) else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "无法构造 \(T.self)"))
@@ -153,6 +159,7 @@ enum BusinessModel {
     }
 
     /// 只有实际空数组才返回空集合，坏元素不会被静默跳过。
+    /// Only an empty array returns an empty result. Invalid elements fail decoding.
     static func array<T: CryoJSONParseable & Sendable>(_ type: T.Type, data: Data) throws -> [T] {
         guard let list = try JSON(data: data, options: .fragmentsAllowed).array else {
             throw DecodingError.typeMismatch([T].self, .init(codingPath: [], debugDescription: "需要数组"))

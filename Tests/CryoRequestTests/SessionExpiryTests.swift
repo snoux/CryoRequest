@@ -2,7 +2,7 @@ import Alamofire
 import XCTest
 @testable import CryoRequest
 
-/// 经由真实 Alamofire 适配器及响应序列化，使用独立 URLProtocol 避免访问外部服务。
+/// 经由真实 Alamofire 适配器及响应序列化，使用独立 URLProtocol 避免访问外部服务。 Exercise Alamofire adaptation and serialization with an isolated URLProtocol.
 final class SessionExpiryTests: XCTestCase {
     private let body = Data(#"{"result":77,"hint":"  会话已结束  "}"#.utf8)
 

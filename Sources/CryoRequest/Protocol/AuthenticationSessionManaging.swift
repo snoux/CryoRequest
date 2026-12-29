@@ -28,6 +28,7 @@ public struct CryoAuthenticationSnapshot: Sendable {
     /// Unique revision of the current login.
     ///
     /// revision 只用于相等性比较，不表示大小或先后顺序。登录、退出或切换账号后会生成新的 UUID。
+    /// Compare revisions for equality only. Login, logout and account changes generate a new UUID.
     public let revision: UUID
 
     /// 创建认证会话快照。
@@ -47,6 +48,7 @@ public struct CryoAuthenticationSnapshot: Sendable {
 ///
 /// 用户可实现该协议接入自己的账号系统与持久化方案；框架默认实现只维护运行期状态，
 /// 不强制使用 Keychain、UserDefaults 或数据库。
+/// Supply your own account storage. The default implementation keeps state in memory.
 public protocol CryoAuthenticationSessionManaging: Sendable {
     /// 获取当前认证状态与 revision 快照。
     /// Returns current authentication state and revision.
@@ -88,6 +90,7 @@ public extension CryoAuthenticationSessionManaging {
 ///
 /// 该实现通过 Actor 保证 revision 比较和状态切换为原子操作。Token 的持久化仍由用户自己的
 /// `CryoTokenManaging` 或账号系统负责。
+/// The actor checks the revision and updates state atomically. Your account system or token manager handles persistence.
 public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionManaging {
     /// 当前认证状态。
     /// Current authentication state.
@@ -180,29 +183,39 @@ public actor CryoDefaultAuthenticationSessionManager: CryoAuthenticationSessionM
 }
 
 /// 为请求保存认证 revision 的内部线程安全上下文。
+/// Thread-safe storage for the request’s authentication revision.
 final class RequestAuthenticationContext: Sendable {
     /// 记录一次传输的认证过程，所有订阅复用。
+    /// Share authentication history across subscribers to one transfer.
     private struct State: Sendable {
         /// 当前传输是否成功刷新过凭证。
+        /// Whether credentials were refreshed successfully.
         var refreshed = false
         /// 首次适配时绑定的登录版本。
+        /// Login revision captured at first adaptation.
         var revision: UUID?
         /// 重试决策结束后记录的 HTTP 失败与通知决定。
+        /// HTTP failure and notification decision recorded after retry evaluation.
         var finalHTTPFailure: (failure: CryoFailure, consumed: Bool)?
     }
     /// 使适配器和响应处理器可以同步访问同一份记录。
+    /// Share a synchronous record between adaptation and response handling.
     private let state = OSAllocatedUnfairLock(initialState: State())
     /// 仅用于标记实际发生过的刷新。
+    /// Mark only a refresh that actually happened.
     var didRefresh: Bool { state.withLock { $0.refreshed } }
     /// 刷新成功后设置标记，后续重试保留它。
+    /// Preserve the successful refresh flag across retries.
     func markRefreshed() { state.withLock { $0.refreshed = true } }
 
     /// 记录最终 HTTP 结果，供同一请求的多个响应订阅者复用失效处理决定。
+    /// Share the final HTTP outcome and expiry decision across readers.
     func record(_ failure: CryoFailure, consumed: Bool) {
         state.withLock { $0.finalHTTPFailure = (failure, consumed) }
     }
 
     /// 只复用已完成重试决策的 HTTP 失败，不替换其他错误或取消结果。
+    /// Reuse only a final HTTP failure. Preserve other errors and cancellations.
     func recordedHTTPFailure(status: Int?) -> (failure: CryoFailure, consumed: Bool)? {
         guard let status else { return nil }
         return state.withLock {
@@ -212,11 +225,13 @@ final class RequestAuthenticationContext: Sendable {
     }
 
     /// 请求首次适配时记录认证 revision，重试不会覆盖初始 revision。
+    /// Capture the original revision during first adaptation and keep it across retries.
     func captureIfNeeded(_ revision: UUID) {
         state.withLock { if $0.revision == nil { $0.revision = revision } }
     }
 
     /// 返回请求首次适配时记录的认证 revision。
+    /// Return the revision captured on first adaptation.
     var revision: UUID? { state.withLock { $0.revision } }
 }
 

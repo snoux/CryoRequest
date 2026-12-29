@@ -6,6 +6,7 @@ import SwiftyJSON
 ///
 /// SDK 先编码参数并按配置添加 Token，再调用 adapt。重试时会重新执行。
 /// 固定的公共请求头直接配置 defaultHeaders 即可。
+/// Adaptation runs after encoding and token injection on each attempt. Put fixed headers in `defaultHeaders`.
 public protocol CryoRequestAdapter: Sendable {
     /// 发送前检查或修改请求。返回原请求即可直接放行，不得更换协议、主机或端口。
     /// Returns the original or modified request. Changing the scheme, host or port is forbidden.
@@ -43,6 +44,7 @@ public struct CryoFailureHandler: Sendable {
     private(set) var inherits = false
     private init(inherit: Bool) { self.init(); inherits = inherit }
     /// 处理器随配置复制时保留身份，用于同一传输内的公共错误去重。
+    /// Copies retain the handler identity so a shared transfer can suppress duplicate notices.
     let identity = UUID()
     let statuses: Set<Int>
     let codes: Set<Int>

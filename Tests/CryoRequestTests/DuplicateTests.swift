@@ -16,6 +16,31 @@ final class DuplicateTests: XCTestCase {
         }
     }
 
+    /// 模拟底层进度，验证共享者各自收到通知，取消后只移除自己的回调。 Verify independent progress callbacks and cancellation on a shared request.
+    @MainActor func testSharedProgressAndCancellation() async throws {
+        let net = client(.share)
+        let endpoint = CryoEndpoint(path: "/wait")
+        let a = net.request(endpoint)
+        let b = net.request(endpoint)
+        defer { a.cancel(); b.cancel() }
+        let request = try await a.underlyingRequest()
+        let other = try await b.underlyingRequest()
+        XCTAssertTrue(request === other)
+        var first = [Double]()
+        var second = [Double]()
+        a.progress { _ in XCTFail("同一结果只使用最新的进度回调") }
+        a.progress { first.append($0) }
+        b.progress { second.append($0) }
+        let progress = Progress(totalUnitCount: 4)
+        progress.completedUnitCount = 1
+        try XCTUnwrap(request.uploadProgressHandler).handler(progress)
+        b.cancel()
+        progress.completedUnitCount = 2
+        try XCTUnwrap(request.uploadProgressHandler).handler(progress)
+        XCTAssertEqual(first, [0.25, 0.5])
+        XCTAssertEqual(second, [0.25])
+    }
+
     func testCallbackCancellationIsLocalAndDeliveredOnce() async throws {
         let net = client(.share)
         let endpoint = CryoEndpoint(path: "/wait")

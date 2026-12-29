@@ -3,7 +3,7 @@ import os
 import Alamofire
 @testable import CryoRequest
 
-/// 测试用拦截器，记录统一全局失败入口收到的内容。
+/// 测试用拦截器，记录统一全局失败入口收到的内容。 Record failures delivered to the global handler.
 private final class FailureObservingInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     private let latest = OSAllocatedUnfairLock<(CryoFailure, URLRequest?)?>(initialState: nil)
     var receivedFailure: CryoFailure? { latest.withLock { $0?.0 } }
@@ -31,6 +31,31 @@ private final class ResponseStub: URLProtocol {
 }
 
 final class CryoRequestTests: XCTestCase {
+    /// 解开 JSON 字段时保留普通字符串中的引号、路径和换行。
+    /// Expand encoded containers without damaging quotes, paths or line breaks.
+    func testNormalizePreservesEscapedText() throws {
+        let text = "folder\\item\n\"quoted\""
+        let raw = try JSONSerialization.data(withJSONObject: [
+            "path": text, "object": #"{"name":"A\"B"}"#,
+            "list": ["[1,2]", "[invalid]", "42"]
+        ])
+        let output = try XCTUnwrap(CryoSwiftyJSONUtils.normalize(String(decoding: raw, as: UTF8.self)))
+        let json = try JSON(data: Data(output.utf8))
+        XCTAssertEqual(json["path"].string, text)
+        XCTAssertEqual(json["object"]["name"].string, "A\"B")
+        XCTAssertEqual(json["list"][0].arrayObject as? [Int], [1, 2])
+        XCTAssertEqual(json["list"][1].string, "[invalid]")
+        XCTAssertEqual(json["list"][2].string, "42")
+        XCTAssertNil(CryoSwiftyJSONUtils.normalize("{broken"))
+    }
+
+    /// JSON 允许格式化换行，但不允许换行把两个数字拼成一个值。
+    /// Formatting whitespace is legal, but it cannot join separate numbers.
+    func testDecodeFromJSONPreservesTokenBoundaries() {
+        XCTAssertEqual(CryoSwiftyJSONUtils.decodeFromJson(Item.self, from: "{\n\"id\": 42\n}")?.id, 42)
+        XCTAssertNil(CryoSwiftyJSONUtils.decodeFromJson(Item.self, from: "{\"id\": 4\n2}"))
+    }
+
     private struct Item: Codable, CryoJSONParseable, Sendable {
         let id: Int
     }
@@ -162,13 +187,13 @@ final class CryoRequestTests: XCTestCase {
     }
 
     #if os(macOS)
-    /// 只允许已审核的继承链手动声明并发安全。新增声明时提示维护者先检查隔离方式。
+    /// 只允许已审核的继承链手动声明并发安全。新增声明时提示维护者先检查隔离方式。 Review isolation before adding manually declared concurrency guarantees.
     func testUncheckedSendableIsLimitedToReviewedClasses() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CryoRequest")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        // StubProtocol 只同步回送，未增加实例状态；跨请求响应表由 OSAllocatedUnfairLock 保护。
+        // StubProtocol 只同步回送，未增加实例状态；跨请求响应表由 OSAllocatedUnfairLock 保护。 The synchronous stub has no instance state. A lock protects shared responses.
         let reviewed = ["CryoDefaultResponseConfiguration", "CryoDefaultTokenManager",
                         "CryoDefaultInterceptor", "SessionInterceptor", "StubProtocol"]
         var checkedFiles = 0
@@ -188,7 +213,7 @@ final class CryoRequestTests: XCTestCase {
     }
     #endif
 
-    /// 多个请求共用默认拦截器和凭证存储时，每次解析只读取自己的响应。
+    /// 多个请求共用默认拦截器和凭证存储时，每次解析只读取自己的响应。 Shared credentials and interceptors must keep responses independent.
     func testSharedDefaultInterceptorAndTokenStore() async throws {
         let tokens = CryoDefaultTokenManager(token: "initial")
         let interceptor = CryoDefaultInterceptor(responseConfig: CryoDefaultResponseConfiguration())

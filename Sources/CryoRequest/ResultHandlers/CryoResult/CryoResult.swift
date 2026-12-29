@@ -2,15 +2,16 @@ import Foundation
 import SwiftyJSON
 import Alamofire
 
-// MARK: - CryoResult 核心功能
+// MARK: - CryoResult 核心功能 / Core result handling
 
 /// `CryoResult` 封装了 Alamofire 的数据请求处理功能，支持同步与异步响应回调、模型解码、拦截器集成等能力。
 /// A reusable request result with callback and async readers.
 ///
 /// 后台独立解析每次读取，模型和自定义转换结果须遵循 Sendable。
 /// 成功、失败和进度回调在主执行器上执行。异步读取将新解析的 JSON 所有权交给调用方。
+/// Each read parses independently in the background. Models and transformed values must be Sendable. Callbacks run on the main actor. The caller owns each JSON value returned by an async read.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// cryoRequest.request(model)
 ///     .rawJSON { json in ... }
@@ -19,22 +20,31 @@ import Alamofire
 /// ```
 public struct CryoResult: Sendable {
     /// 当前调用的异步准备和取消状态。
+    /// Preparation and cancellation state for this call.
     let handle: RequestHandle
     /// 同一结果的并发读取者共享取消计数。
+    /// Share cancellation accounting across concurrent readers.
     let consumers = RequestConsumers()
     /// 保持自定义 Session 存活到结果交付。
+    /// Keep the custom session alive through delivery.
     private let session: Session
     /// 端点已覆盖的日志配置。
+    /// Logging policy after applying endpoint overrides.
     private let logging: CryoLogConfiguration
     /// 包含异步准备耗时的起点。
+    /// Start time including asynchronous preparation.
     private let started = ProcessInfo.processInfo.systemUptime
     /// 当前读取采用的响应规则。
+    /// Response policy for this reader.
     let interceptor: CryoRequestIntercepting?
     /// 当前调用的处理器标识，静默时为空。
+    /// Handler identity for this call, or nil for silent requests.
     private let handlerID: UUID?
     /// 尚未加入传输前的认证上下文。
+    /// Authentication context before joining a transfer.
     private let initialContext: RequestAuthenticationContext?
     /// 共享时从实际发送的传输获取刷新结果。
+    /// Use the shared transfer’s actual refresh outcome.
     var authenticationContext: RequestAuthenticationContext? { handle.transfer?.context ?? initialContext }
 
     /// 取得准备完成后的真实 Alamofire 请求。共享时直接操作它会影响其他订阅者。
@@ -58,6 +68,7 @@ public struct CryoResult: Sendable {
     public func cancel() { handle.cancel() }
 
     /// 包装已经创建的底层请求，用于文件上传和独立传输。
+    /// Wrap an existing request for uploads or independent transfers.
     init(request: DataRequest, session: Session = .default, logging: CryoLogConfiguration = .init(),
          interceptor: CryoRequestIntercepting? = nil, authenticationContext: RequestAuthenticationContext? = nil,
          handlerID: UUID? = UUID()) {
@@ -67,6 +78,7 @@ public struct CryoResult: Sendable {
     }
 
     /// 同步创建结果，允许在分配真实请求前立即订阅和取消。
+    /// Return synchronously to allow subscription or cancellation before creating the request.
     init(handle: RequestHandle, session: Session, logging: CryoLogConfiguration,
          interceptor: CryoRequestIntercepting?, authenticationContext: RequestAuthenticationContext?, handlerID: UUID?) {
         self.handle = handle
@@ -78,6 +90,7 @@ public struct CryoResult: Sendable {
     }
 
     /// 同一传输仅记录一份完整日志。展示原始响应，避免丢失包装层中的字段名。
+    /// Log the original response once per transfer so envelope fields remain visible.
     func logResult(_ failure: CryoFailure? = nil, model: Any.Type? = nil, path: String? = nil) {
         #if DEBUG
         guard logging.level != .off, let transfer = handle.transfer else { return }
@@ -91,7 +104,7 @@ public struct CryoResult: Sendable {
     }
 }
 
-// MARK: - 上传进度
+// MARK: - 上传进度 / Upload progress
 
 extension CryoResult {
     /// 上传进度回调
@@ -103,15 +116,13 @@ extension CryoResult {
     public func progress(_ progress: @escaping @MainActor @Sendable (Double) -> Void) -> Self {
         handle.ready { result in
             guard case .success(let binding) = result else { return }
-            binding.transfer.request.uploadProgress(queue: .main) { value in
-                MainActor.assumeIsolated { progress(value.fractionCompleted) }
-            }
+            binding.observeProgress(progress)
         }
         return self
     }
 }
 
-// MARK: - 错误统一处理协议
+// MARK: - 错误统一处理协议 / Common error protocol
 
 /// `CryoError` 统一错误协议，所有网络相关错误均实现该协议，便于统一处理
 /// A common interface for localized networking errors.
@@ -122,17 +133,20 @@ public protocol CryoError: Error {
 }
 
 extension CryoFailure: CryoError {}
+/// 通过统一错误接口读取 Alamofire 错误。 Read Alamofire failures through the common error interface.
 extension AFError: CryoError {}
+/// 通过统一错误接口读取模型解码错误。 Read decoding failures through the common error interface.
 extension DecodingError: CryoError {}
 
 /// 通用错误包装器，适配任意 Error
+/// Wrap any error for the common error interface.
 struct GenericCryoError: CryoError {
     let underlyingError: Error
     var localizedDescription: String { underlyingError.localizedDescription }
     init(_ error: Error) { self.underlyingError = error }
 }
 
-// MARK: - 直接获取处理(完整数据,不走拦截器)
+// MARK: - 直接获取处理(完整数据,不走拦截器) / Raw response access
 
 extension CryoResult {
     /// 响应为原始 Data
@@ -204,7 +218,7 @@ extension CryoResult {
     }
 }
 
-// MARK: - 从拦截器获取数据
+// MARK: - 从拦截器获取数据 / Validated response access
 
 extension CryoResult {
     var interceptorRequiredMessage: String {
@@ -212,15 +226,16 @@ extension CryoResult {
     }
 
     /// 统一分发最终失败。
+    /// Notify the shared handler before the local callback. Main actor expiry notifications may arrive later.
     ///
     /// 先分发给错误处理器，再调用局部回调。主执行器上的会话失效通知可能稍后到达。
     /// - Parameters:
-    ///   - failure: 已标准化的统一失败信息。
-    ///   - request: 发生失败的 URL 请求。
-    ///   - model: 解码目标类型。
-    ///   - path: 从业务数据选择节点的路径。
-    ///   - consumed: 登录失效已经专门通知时跳过普通公共错误。
-    ///   - localFailure: 每次读取都单独交付，公共通知按传输和处理器去重。
+    ///   - failure: 已标准化的统一失败信息。 The normalized failure.
+    ///   - request: 发生失败的 URL 请求。 The URL request that failed.
+    ///   - model: 解码目标类型。 The target model type.
+    ///   - path: 从业务数据选择节点的路径。 A path relative to the extracted business data.
+    ///   - consumed: 登录失效已经专门通知时跳过普通公共错误。 Skip the global failure callback if session expiry was already reported.
+    ///   - localFailure: 每次读取都单独交付，公共通知按传输和处理器去重。 Called for each read. Global notifications are deduplicated by transfer and handler.
     @MainActor
     func emitFailure(_ failure: CryoFailure, request: URLRequest?, model: Any.Type? = nil,
                              path: String? = nil, consumed: Bool = false,
@@ -237,6 +252,7 @@ extension CryoResult {
     }
 
     /// 在准备完成后注册读取，取消和正常响应只能有一方交付。
+    /// Subscribe after preparation and deliver exactly one result or cancellation.
     private func subscribe(raw: Bool = false, failure: @escaping @MainActor @Sendable (CryoFailure) -> Void,
                            receive: @escaping @Sendable (DataRequest, UUID) -> Void) {
         consumers.retainCallback()
@@ -261,14 +277,18 @@ extension CryoResult {
     }
 
     /// 每个订阅独立解析，成功值只能交给一个接收方。
+    /// Decode separately for each subscriber and transfer each value to one recipient.
     enum Delivery<T>: Sendable {
         /// 在主执行器调用页面提供的闭包。
+        /// Call the UI closure on the main actor.
         case callback(@MainActor @Sendable (T) -> Void)
         /// 将新解析的值直接转移到等待中的任务。
+        /// Send the freshly decoded value directly to the waiting task.
         case waiter(ResponseWaiter<T>)
     }
 
     /// 回调在主执行器交付前仍可取消。异步读取不需要等待主队列。
+    /// Allow cancellation until main actor delivery. Async readers can resume directly.
     private func deliver<T>(_ value: sending T, id: UUID, to delivery: Delivery<T>) {
         switch delivery {
         case .callback(let callback):
@@ -285,6 +305,7 @@ extension CryoResult {
     }
 
     /// 后台校验并转换响应，将 UI 回调和失败通知交给主队列。
+    /// Validate and transform in the background. Deliver UI callbacks and failure notices on the main queue.
     func handleInterceptedResponse<T>(
         completeData: Bool, path: String? = nil,
         transform: @escaping @Sendable (Data) throws -> sending T,
@@ -322,7 +343,7 @@ extension CryoResult {
                 DispatchQueue.main.async {
                     guard self.handle.finish(id) else { return }
                     var consumed = recorded?.consumed == true
-                    // 共享者可能有独立的 HTTP 失效判断，不能照搬首个订阅者的通知决定。
+                    // 共享者可能有独立的 HTTP 失效判断，不能照搬首个订阅者的通知决定。 Each reader may apply a different HTTP expiry rule.
                     if recorded != nil, self.initialContext !== self.authenticationContext,
                        let bound = self.interceptor as? SessionInterceptor {
                         let failure = error.attachingAuthenticationRevision(self.authenticationContext?.revision)
@@ -383,10 +404,11 @@ extension CryoResult {
 
 }
 
-// MARK: - 辅助功能
+// MARK: - 辅助功能 / Helper methods
 
 extension CryoResult {
     /// HTTP 校验完成后执行原文转换。转换失败只走原文错误回调。
+    /// Transform the raw body after HTTP validation. Failures reach only the raw error callback.
     /// 原始响应只做指定转换，不触发业务失败通知。
     func readRaw<T>(_ transform: @escaping @Sendable (Data) throws -> sending T, success: Delivery<T>,
                     failed: @escaping @MainActor @Sendable (CryoError) -> Void) {
@@ -409,6 +431,7 @@ extension CryoResult {
     }
 
     /// 使用与回调一致的后台原文解析路径，取消只影响当前读取。
+    /// Share background parsing with callbacks and cancel only the current reader.
     func readRawAsync<T>(_ transform: @escaping @Sendable (Data) throws -> sending T) async throws -> sending T {
         try await awaitResponse { continuation in
             readRaw(transform, success: .waiter(continuation), failed: { continuation.finish(throwing: $0) })
@@ -456,7 +479,7 @@ extension CryoResult {
     }
 }
 
-// MARK: - 拦截器处理 Async 扩展
+// MARK: - 拦截器处理 Async 扩展 / Async validated responses
 
 extension CryoResult {
     /// 异步拦截器获取完整数据模型

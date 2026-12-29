@@ -6,6 +6,7 @@ import Foundation
 /// Converts scalar fields on the current object using literal keys, including dots.
 public extension JSON {
     /// 保留字符串原文，数字和布尔值通过 CryoCore 转成文本。容器和 null 不参与转换。
+    /// Preserve strings and convert numbers and booleans with CryoCore. Ignore containers and null.
     private func scalarText(_ key: String) -> String? {
         let value = self[key].object
         return (value as? String) ?? (value as? NSNumber)?.string

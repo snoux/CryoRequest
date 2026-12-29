@@ -28,7 +28,7 @@ For the last row, add [CryoUtility](https://github.com/snoux/CryoUtility) using 
 
 ### 2. Configure a client
 
-Paste the Swift blocks from steps 2–4 into ContentView.swift in order. Replace the example host and path with your own. This guide assumes `GET /members` returns
+**Run it offline first.** Replace the contents of your SwiftUI app’s `ContentView.swift` with the Swift blocks from steps 2–4 in order. Run in Debug to see **Mia, Leo** without a server. The sample uses this response for `GET /members`.
 
 ```json
 {
@@ -55,6 +55,7 @@ let memberRule: CryoResponseConfiguration = .standard(successCodes: [0])
 let API = CryoRequest {
     $0.baseURL = "https://api.example.com"
     $0.responseConfig = memberRule
+    $0.stubEnabled = true // 仅供离线演示。 Remove this line for live requests.
 }
 ```
 
@@ -64,7 +65,9 @@ Creating an endpoint does not send a request.
 
 ```swift
 // 定义成员接口和数据模型。 Each element of data.list maps to a Member.
-let members = CryoEndpoint(path: "/members", method: .get)
+let members = CryoEndpoint(path: "/members", method: .get, stub: .json(
+    #"{"code":0,"message":"OK","data":{"total":2,"list":[{"id":1,"name":"Mia"},{"id":2,"name":"Leo"}]}}"#
+))
 
 struct Member: Decodable, Sendable {
     let id: Int
@@ -96,6 +99,8 @@ struct ContentView: View {
     }
 }
 ```
+
+**Switch to live requests.** Remove `$0.stubEnabled = true` in step 2 and the `stub:` argument in step 3. Replace the host and path with your own. The remaining examples assume this setup. With stubbing enabled, unmatched requests fail by default and Release builds reject ordinary requests.
 
 ## Organizing endpoints
 
@@ -524,7 +529,9 @@ let scores = CryoEndpoint(path: "/scores", method: .get, duplicatePolicy: .share
 let submit = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
 ```
 
-Cancel your own call with `result.cancel()`. The last cancellation stops the shared transfer. Custom encoding, session interceptors and unknown credential revisions disable sharing and duplicate rejection. Matching uses the prepared request. Different signatures produce separate requests. Access the underlying request with `try await result.underlyingRequest()`.
+Each caller can observe upload progress with `.progress`. Registering twice on the same result replaces its previous handler. Use `result.cancel()` to cancel one call and remove its handler. The last cancellation stops the shared transfer.
+
+Custom encoding, session interceptors and unknown credential revisions disable sharing and duplicate rejection. Matching uses the prepared request. Different signatures produce separate requests. Access the underlying request with `try await result.underlyingRequest()`.
 
 ## Uploads and downloads
 
@@ -682,4 +689,4 @@ Moya's `trackInflights` and CryoRequest's `.share` can deliver the same result t
 
 Keep the button disabled until the original submission finishes. For retries after a timeout, reuse the same order identifier and have the server enforce idempotency. See [Sharing and cancellation](#sharing-and-cancellation) for cases where requests run independently.
 
-[Changelog](CHANGELOG.md)
+[Changelog](CHANGELOG.en.md)

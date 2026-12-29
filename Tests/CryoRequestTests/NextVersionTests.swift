@@ -6,14 +6,14 @@ import XCTest
 import os
 @testable import CryoRequest
 
-/// 记录并发回调，便于核对调用次数和日志内容。
+/// 记录并发回调，便于核对调用次数和日志内容。 Record concurrent callbacks to verify counts and log contents.
 private final class Events: Sendable {
     private let values = OSAllocatedUnfairLock(initialState: [String]())
     var lines: [String] { values.withLock { $0 } }
     func add(_ line: String) { values.withLock { $0.append(line) } }
 }
 
-/// 每个测试独立启动一个本机 HTTP 服务，确认 URLSession 实际发出的内容。
+/// 每个测试独立启动一个本机 HTTP 服务，确认 URLSession 实际发出的内容。 Start an isolated local HTTP server per test to inspect URLSession traffic.
 final class NextVersionTests: XCTestCase {
     private var server = Process()
     private var base = ""
@@ -54,7 +54,7 @@ final class NextVersionTests: XCTestCase {
         try await client { $0.logging.level = .off }.request(.init(path: "/stats", method: .get)).json()
     }
 
-    /// HTTP 服务回显原始查询和请求体，便于检查转义及编码顺序。
+    /// HTTP 服务回显原始查询和请求体，便于检查转义及编码顺序。 Echo the raw query and body to check escaping and encoding order.
     func testQueryWithBody() async throws {
         let api = client { $0.defaultHeaders = []; $0.duplicatePolicy = .share }
         let endpoint = CryoEndpoint(path: "/inspect?k=%2B&k=b")
@@ -77,7 +77,7 @@ final class NextVersionTests: XCTestCase {
         XCTAssertEqual(second["query"].string, "k=1&k=3")
     }
 
-    /// 签名读取最终查询，敏感值不会随请求日志输出。
+    /// 签名读取最终查询，敏感值不会随请求日志输出。 Sign the final query and redact sensitive fields in logs.
     func testQueryBeforeSigningAndLogMasking() async throws {
         struct Signer: CryoRequestAdapter {
             func adapt(_ request: URLRequest) async throws -> URLRequest {
@@ -99,7 +99,7 @@ final class NextVersionTests: XCTestCase {
         #endif
     }
 
-    /// 未开启时忽略接口模拟；Release 显式开启时拒绝发送。
+    /// 未开启时忽略接口模拟；Release 显式开启时拒绝发送。 Ignore disabled stubs and reject explicitly enabled stubs in Release.
     func testStubSwitch() async throws {
         let route = CryoEndpoint(path: "/real", stub: .json("{}"))
         try await client().request(route).success()
@@ -113,7 +113,7 @@ final class NextVersionTests: XCTestCase {
         XCTAssertEqual(counts["/miss"].intValue, 0)
     }
 
-    /// 直接通过 JSON 读取标量，保留有效空串、零、false 和字面键。
+    /// 直接通过 JSON 读取标量，保留有效空串、零、false 和字面键。 Read scalars directly and preserve empty strings, zero, false and literal keys.
     func testDirectFieldConversions() {
         let json = JSON(parseJSON: #"{"id":7,"age":"18","flag":0,"name":"","a.b":"3.5","price":"12x","missing":null}"#)
         XCTAssertEqual(json.string("id"), "7")
@@ -128,7 +128,7 @@ final class NextVersionTests: XCTestCase {
         XCTAssertNil(json.stringIfPresent("missing"))
         XCTAssertEqual(json.int("absent", default: -1), -1)
         XCTAssertEqual(json["age"].string, "18")
-        // 单值转换和 JSON 取值共用规则，不需要创建中间对象。
+        // 单值转换和 JSON 取值共用规则，不需要创建中间对象。 Scalar conversion and JSON lookup share the same rules.
         XCTAssertEqual(10086.string, "10086")
         XCTAssertEqual("18".int, json.intIfPresent("age"))
         XCTAssertEqual("128.88".decimal?.description, "128.88")
@@ -143,7 +143,7 @@ final class NextVersionTests: XCTestCase {
     }
 
     #if DEBUG
-    /// 两种模型使用同一份业务对象，缺失值、合法零和金额保持一致。
+    /// 两种模型使用同一份业务对象，缺失值、合法零和金额保持一致。 Both model paths must agree on missing values, valid zeros and amounts.
     private struct Fields: CryoJSONParseable, Equatable {
         let id: String
         let age: Int
@@ -160,7 +160,7 @@ final class NextVersionTests: XCTestCase {
         }
     }
 
-    /// 检查模拟传输的业务判断、解码、错误和取消。
+    /// 检查模拟传输的业务判断、解码、错误和取消。 Check business rules, decoding, errors and cancellation with stubs.
     func testStubPipeline() async throws {
         let api = client { $0.stubEnabled = true; $0.duplicatePolicy = .share }
         let raw = #"{"code":200,"data":{"user_id":10086,"age":"0","balance":"128.88","vip":0,"created":1}}"#
@@ -202,7 +202,7 @@ final class NextVersionTests: XCTestCase {
         XCTAssertEqual(counts["/mock"].intValue, 0)
     }
 
-    /// 原生容器主动调用转换方法，保留普通 Decodable 的严格解码。
+    /// 原生容器主动调用转换方法，保留普通 Decodable 的严格解码。 Opt into field conversion without weakening default Decodable checks.
     private struct NativeFields: Decodable {
         enum CodingKeys: String, CodingKey { case user_id, age, balance, vip, created }
         let id: String
@@ -249,7 +249,7 @@ final class NextVersionTests: XCTestCase {
             XCTAssertTrue(fields.contains(URLQueryItem(name: "name", value: "小明")))
             XCTAssertTrue(fields.contains(URLQueryItem(name: "age", value: "18")))
         }
-        // GET 会将数字转成字符串，JSON 请求体则必须保留整数类型。
+        // GET 会将数字转成字符串，JSON 请求体则必须保留整数类型。 GET stringifies numbers while JSON bodies preserve integer types.
         struct Submitted: Decodable, Sendable {
             let name: String
             let age: Int
@@ -465,7 +465,7 @@ final class NextVersionTests: XCTestCase {
         }
     }
 
-    /// 两个源复用业务配置和会话，独立发送、统一刷新，各自管理队列。
+    /// 两个源复用业务配置和会话，独立发送、统一刷新，各自管理队列。 Two origins share rules and refresh credentials but keep separate requests and queues.
     @MainActor func testTwoServicesShareRulesAndOneRefresh() async throws {
         let refreshes = Events()
         let auth = CryoSession { _ in
@@ -494,7 +494,7 @@ final class NextVersionTests: XCTestCase {
         XCTAssertTrue(failures.lines.isEmpty)
         XCTAssertFalse(try users.downloadManager(identifier: "files") === orders.downloadManager(identifier: "files"))
 
-        // 只复用解析和错误处理，公共客户端不继承登录态或签名。
+        // 只复用解析和错误处理，公共客户端不继承登录态或签名。 Share only parsing and error handling. The public client has no credentials or signature.
         let publicAPI = CryoRequest {
             $0.baseURL = configuration.baseURL
             $0.responseConfig = configuration.responseConfig

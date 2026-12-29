@@ -1,18 +1,19 @@
 import Foundation
 import Alamofire
 
-// MARK: - 拦截器协议
+// MARK: - 拦截器协议 / Interceptor protocols
 
 /// `CryoRequestIntercepting` 请求/响应拦截器协议，支持请求前后处理。
 /// Intercepts outgoing requests and validates incoming responses.
 ///
 /// 可自定义实现用于自动注入 Token、处理业务错误、结构转换等。
+/// Customize token injection, business error handling or data extraction.
 ///
 /// - Note:
-///   - 上传或下载管理器可直接接收本协议的实现。普通请求使用 CryoRequestConfiguration 的独立模块。
-///   - 建议在 `interceptResponse` 中保持“有 HTTP 响应时先判断非 2xx，否则再处理网络错误”的顺序。
+///   - 上传或下载管理器可直接接收本协议的实现。普通请求使用 CryoRequestConfiguration 的独立模块。 Transfer managers can use this protocol directly. Ordinary requests use the modules in CryoRequestConfiguration.
+///   - 建议在 `interceptResponse` 中保持“有 HTTP 响应时先判断非 2xx，否则再处理网络错误”的顺序。 In interceptResponse, check a non-2xx HTTP status before handling transport errors.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// class MyInterceptor: CryoRequestIntercepting {
 ///     func interceptRequest(_ urlRequest: URLRequest, tokenManager: CryoTokenManaging) async -> URLRequest { ... }
@@ -53,14 +54,15 @@ public protocol CryoInterceptorConfigProvider {
     func getInterceptorConfig() -> [String: Any]
 }
 
-// MARK: - 统一失败处理
+// MARK: - 统一失败处理 / Shared failure handling
 
 /// 拦截器的全局失败处理协议。
 /// Handles failures shared by requests using an interceptor.
 ///
-/// 使用该拦截器的 业务解析请求发生最终失败时，CryoRequest 会先调用
+/// 使用该拦截器的业务解析请求发生最终失败时，CryoRequest 会先调用
 /// `handleFailure`，然后再调用当前请求的可选局部失败回调。因此，即使调用方
 /// 未传入局部失败回调，全局处理仍会执行。已通过 `onSessionExpired` 通知的失效只保留局部失败。
+/// The global handler runs before any local callback, even when the local callback is absent. Expiry already reported through `onSessionExpired` goes only to the local callback.
 public protocol CryoFailureHandling: Sendable {
     /// 处理使用当前拦截器的请求失败。
     /// Handles a failure from a request using this interceptor.

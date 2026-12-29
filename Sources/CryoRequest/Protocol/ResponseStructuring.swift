@@ -1,23 +1,24 @@
 import Foundation
 import SwiftyJSON
 
-// MARK: - 响应结构配置协议
+// MARK: - 响应结构配置协议 / Response structure protocol
 
 /// `CryoResponseConfigurable` 响应结构配置协议。
 /// Defines business validation and extraction rules.
 ///
 /// 用户可通过闭包或自定义类型，声明响应是否成功、如何提取业务数据、失败时如何提取业务失败原因。
+/// Use closures or a custom type to check success, extract data and read error messages.
 ///
 /// - Note:
 ///   - 在 `CryoDefaultInterceptor` 中，网络层错误（AFError/URLError）与 HTTP 非 2xx 会先返回失败，
-///     仅在 HTTP 2xx 且可解析 JSON 时才进入 `isSuccess` 和 `extractData`。
-///   - 非 2xx 的 JSON 正文也会用于提取失败文案和业务码。
+///     仅在 HTTP 2xx 且可解析 JSON 时才进入 `isSuccess` 和 `extractData`。 Only valid JSON in a 2xx response reaches the business checks after transport validation.
+///   - 非 2xx 的 JSON 正文也会用于提取失败文案和业务码。 Non-2xx JSON bodies can also supply error messages and business codes.
 public protocol CryoResponseConfigurable: Sendable {
     /// 判断响应是否成功
     /// Tests whether a response represents business success.
     ///
     /// - Note:
-    ///   - 仅用于业务层成功判断，不负责网络层成功判断。
+    ///   - 仅用于业务层成功判断，不负责网络层成功判断。 Checks business status after transport validation.
     /// - Parameter json: 待处理的 JSON。 JSON value to inspect.
     /// - Returns: 是否通过业务校验。 True if business validation succeeds.
     func isSuccess(json: JSON) -> Bool
@@ -38,7 +39,7 @@ public protocol CryoResponseConfigurable: Sendable {
     /// Extracts a business failure message if available.
     ///
     /// - Note:
-    ///   - 在业务判定失败时调用。绑定会话时也用于非 2xx 的 JSON 正文。
+    ///   - 在业务判定失败时调用。绑定会话时也用于非 2xx 的 JSON 正文。 Called on business failure and, with a session, for non-2xx JSON responses.
     /// - Parameters:
     ///   - json: 待处理的 JSON。 JSON value to inspect.
     ///   - originalData: 原始响应体。 Original response body before extraction.
@@ -49,8 +50,8 @@ public protocol CryoResponseConfigurable: Sendable {
     /// Extracts a business error code if available.
     ///
     /// - Note:
-    ///   - 在业务判定失败时调用。绑定会话时也用于非 2xx 的 JSON 正文。
-    ///   - 该错误码会保存到 ``CryoFailure/businessCode``，便于全局处理登录失效等业务状态。
+    ///   - 在业务判定失败时调用。绑定会话时也用于非 2xx 的 JSON 正文。 Called on business failure and, with a session, for non-2xx JSON responses.
+    ///   - 该错误码会保存到 ``CryoFailure/businessCode``，便于全局处理登录失效等业务状态。 The code is available in CryoFailure.businessCode for global handling.
     /// - Parameters:
     ///   - json: 待处理的 JSON。 JSON value to inspect.
     ///   - originalData: 原始响应体。 Original response body before extraction.
@@ -58,7 +59,7 @@ public protocol CryoResponseConfigurable: Sendable {
     func extractBusinessCode(from json: JSON, originalData: Data) -> Int?
 }
 
-// MARK: - 协议扩展：提供默认实现
+// MARK: - 协议扩展：提供默认实现 / Default implementations
 public extension CryoResponseConfigurable {
     /// 默认实现：业务层默认成功（网络层成功由 `CryoDefaultInterceptor` 先行判断）
     /// Accepts business results by default. HTTP validation is separate.

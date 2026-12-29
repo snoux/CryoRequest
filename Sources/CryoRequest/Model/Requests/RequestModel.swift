@@ -1,49 +1,58 @@
 import Foundation
 import Alamofire
 
-// MARK: - 定义请求模型
+// MARK: - 定义请求模型 / Request definition
 
 /// `CryoEndpoint` 封装单个网络请求的所有参数，包括路径、方法、超时、编码方式等。
 /// Describes one endpoint with its path, HTTP method, encoding and optional client overrides.
 ///
 /// 该结构体用于描述 HTTP 请求的所有细节，支持灵活定制请求方式、参数编码、超时、以及接口说明。
+/// Set the method, encoding, timeout and description for an endpoint.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
-/// // 最基础用法
+/// // 最基础用法 Basic usage
 /// let model = CryoEndpoint(path: "/user/info")
-/// // 自定义 GET
+/// // 自定义 GET Custom GET request
 /// let model = CryoEndpoint(path: "/user/list", method: .get, timeout: 10)
-/// // 自定义编码
+/// // 自定义编码 Custom encoding
 /// let model = CryoEndpoint(path: "/upload", encoding: .form)
 /// ```
 ///
 /// - Note:
-///   - `useBaseURL` 为 true 时，path 会自动与配置的 baseURL 拼接。
-///   - 支持自定义 CryoParameterEncoding，便于特殊接口适配。
+///   - `useBaseURL` 为 true 时，path 会自动与配置的 baseURL 拼接。 When useBaseURL is true, the client prepends its base URL to the path.
+///   - 支持自定义 CryoParameterEncoding，便于特殊接口适配。 Use custom CryoParameterEncoding for endpoint-specific formats.
 ///
 /// - SeeAlso: ``CryoParameterEncoding``
 public struct CryoEndpoint: Sendable {
     /// 相同端点的副本共享身份，用于识别无法逐值比较的自定义闭包。
+    /// Copies share an endpoint identity for custom closures that cannot be compared by value.
     let identity = UUID()
     /// 接口路径，如 `/user/info`。
+    /// Endpoint path, for example /user/info.
     var path: String
     /// 仅模拟模式使用，默认未配置。
+    /// Optional response used only in stub mode.
     let stub: CryoStub?
     
     /// 是否拼接 baseURL（true 时使用配置的基础 URL 拼接 path）
+    /// Whether to prefix the path with the client’s base URL.
     var useBaseURL: Bool = true
 
     /// HTTP 请求方式（GET、POST、PUT 等）
+    /// HTTP method such as GET, POST or PUT.
     var method: HTTPMethod = .post
     
     /// 参数编码格式（默认按请求方法选择）
+    /// Parameter encoding, selected by HTTP method by default.
     var encoding: CryoParameterEncoding = .automatic
     
     /// 超时时间（秒）
+    /// Timeout in seconds.
     var timeout: Double
     
     /// 接口说明（用于文档、调试等）
+    /// Endpoint description for documentation and diagnostics.
     var description: String = ""
     
     var duplicatePolicy: CryoDuplicatePolicy?

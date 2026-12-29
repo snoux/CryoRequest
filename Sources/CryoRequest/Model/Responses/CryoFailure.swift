@@ -6,6 +6,7 @@ import Foundation
 /// 该类型统一表示 HTTP、业务、网络、数据解析和取消等失败场景。
 /// 全局 ``CryoFailureHandling/handleFailure(_:request:)`` 与当前请求的局部失败
 /// 回调使用同一个 `CryoFailure` 实例。
+/// HTTP, business, network, decoding and cancellation errors share one representation for global and local handlers.
 public struct CryoFailure: LocalizedError, Sendable {
 
     /// 统一失败类别。
@@ -68,6 +69,7 @@ public struct CryoFailure: LocalizedError, Sendable {
     /// The session revision captured at the first send.
     ///
     /// 可与认证状态管理器的当前 revision 比较，以忽略旧会话延迟返回的失败响应。
+    /// Check the current revision to ignore late failures from earlier sessions.
     public let authenticationRevision: UUID?
 
     /// 服务端返回的原始响应体；无响应数据时为 `nil`。
@@ -114,13 +116,14 @@ public struct CryoFailure: LocalizedError, Sendable {
 
 extension CryoFailure {
     /// 将底层错误封装为统一失败信息。
+    /// Wrap an underlying error with the HTTP response, body and original authentication revision.
     /// - Parameters:
-    ///   - error: 需要封装的原始错误。
-    ///   - response: 当前 HTTP 响应。
-    ///   - responseData: 当前原始响应体。
+    ///   - error: 需要封装的原始错误。 The original error to wrap.
+    ///   - response: 当前 HTTP 响应。 The current HTTP response.
+    ///   - responseData: 当前原始响应体。 The original response bytes.
     ///   - authenticationRevision: 请求首次发送时捕获的认证会话 UUID revision。
-    ///   - preferredKind: 上层已确定的错误类别。
-    /// - Returns: 标准化后的 `CryoFailure`。
+    ///   - preferredKind: 上层已确定的错误类别。 The error category already determined by the caller.
+    /// - Returns: 标准化后的 `CryoFailure`。 The normalized CryoFailure.
     static func wrapping(
         _ error: Error,
         response: HTTPURLResponse?,
@@ -156,8 +159,9 @@ extension CryoFailure {
     }
 
     /// 返回附加认证会话 revision 后的失败副本。
+    /// Return a copy carrying the revision captured when the request was sent.
     /// - Parameter revision: 请求首次发送时捕获的认证会话 UUID revision。
-    /// - Returns: 包含指定 revision 的新失败实例。
+    /// - Returns: 包含指定 revision 的新失败实例。 A copy with the supplied session revision.
     func attachingAuthenticationRevision(_ revision: UUID?) -> CryoFailure {
         guard authenticationRevision == nil, let revision else { return self }
         return CryoFailure(
@@ -172,6 +176,7 @@ extension CryoFailure {
     }
 
     /// 从 `NSError` 字段推断统一失败类别。
+    /// Infer the failure category from NSError fields.
     private static func inferKind(
         nsError: NSError,
         statusCode: Int?,

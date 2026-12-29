@@ -15,9 +15,9 @@ public extension CryoRequest {
     ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。 Reconnect policy and stream buffer limits.
     ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。 Initial cursor. Empty values and those containing CR, LF or NUL are ignored.
     /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。 A new inactive client that the caller must retain.
-    /// - Important: 退出登录或切换账号前应取消并销毁旧实例。
+    /// - Important: 退出登录或切换账号前应取消并销毁旧实例。 Cancel and discard this client before signing out or switching accounts.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let client = net.sseClient(path: "/events")
     /// client.connect { update in
@@ -52,9 +52,9 @@ public extension CryoRequest {
     ///   - configuration: 退避、次数及缓冲上限，详见 ``CryoSSEConfiguration``。 Reconnect policy and stream buffer limits.
     ///   - lastEventID: 本账号该订阅的初始游标，空值、含 CR、LF 或 NUL 时忽略。 Initial cursor. Empty values and those containing CR, LF or NUL are ignored.
     /// - Returns: 尚未启动的独立客户端，需要由调用方强引用。 A new inactive client that the caller must retain.
-    /// - Important: 退出登录或切换账号前应取消并销毁旧实例。
+    /// - Important: 退出登录或切换账号前应取消并销毁旧实例。 Cancel and discard this client before signing out or switching accounts.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let client = net.sseClient(path: "/events")
     /// client.connect { update in
@@ -147,35 +147,50 @@ public final class CryoSSEClient {
     }
 
     /// 每次重连复用相同的查询参数，凭证和游标在连接前更新。
+    /// Reuse query parameters on reconnect and update the token and cursor before each attempt.
     private let prepared: PreparedRequest
     /// 是否允许临时故障自动重连。
+    /// Whether transient failures trigger reconnection.
     private let autoReconnect: Bool
     /// 发起并持有底层请求的会话。
+    /// Session that creates and owns the underlying request.
     private let session: Session
     /// 每次连接前执行的请求适配器。
+    /// Request adapter for each connection attempt.
     private let interceptor: CryoRequestIntercepting?
     /// 与普通请求共享的凭证存储。
+    /// Credential store shared with ordinary requests.
     private let tokens: CryoTokenManaging
     private let extra: CryoRequestAdapter?
     /// 可选的登录会话管理器。
+    /// Optional authentication session.
     private let authentication: CryoAuthenticationSessionManaging?
     /// 首次连接绑定的登录会话标识。
+    /// Login revision captured on first connection.
     private var revision: UUID?
     /// 用于过滤过期回调的当前请求。
+    /// Current request used to reject stale callbacks.
     private var request: DataStreamRequest?
     /// 等待退避、刷新或请求适配的任务。
+    /// Task waiting for backoff, refresh or adaptation.
     private var pending: Task<Void, Never>?
     /// 当前订阅回调，终止时释放。
+    /// Current subscriber callback, released on termination.
     private var handler: (@MainActor (Update) -> Void)?
     /// 当前订阅使用的重连策略和解析上限。
+    /// Retry policy and parser limits for this subscription.
     private let configuration: CryoSSEConfiguration
     /// 在握手阶段记录请求日志，不记录事件内容。
+    /// Log the handshake without recording event payloads.
     private let logging: CryoLogConfiguration
     /// 当前连续 401 是否已尝试刷新。
+    /// Whether a refresh was attempted for the current series of 401 responses.
     private var refreshed = false
     /// 当前基础等待秒数，服务端 retry 字段按毫秒换算。
+    /// Base delay in seconds, converted from the server’s retry value in milliseconds.
     private var baseDelay: TimeInterval
     /// 上次交付消息后已安排的重连次数。
+    /// Reconnects scheduled since the last delivered event.
     private var retries = 0
     /// 当前连接阶段，初始为 idle。
     /// The current connection phase, initially idle.
@@ -185,15 +200,16 @@ public final class CryoSSEClient {
     public private(set) var lastEventID: String?
 
     /// 保存工厂合并的请求配置，过滤不适合作为请求头的初始游标。
+    /// Keep the prepared GET, session and retry settings and validate the initial cursor for header use.
     /// - Parameters:
-    ///   - prepared: 已编码的 GET 请求。
-    ///   - autoReconnect: 是否自动恢复临时连接故障。
-    ///   - session: 发送订阅请求的会话。
-    ///   - configuration: 重连与缓冲策略。
-    ///   - lastEventID: 可选的已确认游标。
-    ///   - logging: 经过脱敏的请求日志配置。
-    ///   - tokens: 当前账号的凭证管理器。
-    ///   - extra: 每次建立连接前执行的附加适配器。
+    ///   - prepared: 已编码的 GET 请求。 The encoded GET request.
+    ///   - autoReconnect: 是否自动恢复临时连接故障。 Whether to reconnect after a transient failure.
+    ///   - session: 发送订阅请求的会话。 The session used for the subscription.
+    ///   - configuration: 重连与缓冲策略。 Reconnect policy and buffer limits.
+    ///   - lastEventID: 可选的已确认游标。 The last acknowledged cursor, if available.
+    ///   - logging: 经过脱敏的请求日志配置。 Redacted request logging settings.
+    ///   - tokens: 当前账号的凭证管理器。 The current account’s credential store.
+    ///   - extra: 每次建立连接前执行的附加适配器。 An additional adapter run before each connection.
     fileprivate init(prepared: PreparedRequest,
                      autoReconnect: Bool, session: Session,
                      configuration: CryoSSEConfiguration, lastEventID: String?, logging: CryoLogConfiguration,
@@ -214,6 +230,7 @@ public final class CryoSSEClient {
     }
 
     /// 释放客户端时停止等待任务与实际网络连接。
+    /// Stop pending work and the connection when the client is released.
     deinit {
         pending?.cancel()
         request?.cancel()
@@ -244,10 +261,11 @@ public final class CryoSSEClient {
     }
 
     /// 安排下一次连接。等待期间不强持有客户端。
+    /// Schedule a connection after the delay without retaining the client. Preserve the original 401 if refresh fails.
     /// - Parameters:
-    ///   - delay: 等待秒数，默认立即执行。
-    ///   - failure: 触发凭证刷新的 401，刷新失败时原样交付。
-    ///   - authorization: 被拒绝的凭证，用于判断是否已被其他请求刷新。
+    ///   - delay: 等待秒数，默认立即执行。 Delay in seconds, zero by default.
+    ///   - failure: 触发凭证刷新的 401，刷新失败时原样交付。 The original 401 failure to report if the refresh fails.
+    ///   - authorization: 被拒绝的凭证，用于判断是否已被其他请求刷新。 The rejected credential, used to detect a concurrent refresh.
     private func start(after delay: TimeInterval = 0, refreshing failure: CryoFailure? = nil, authorization: String? = nil) {
         state = delay > 0 ? .reconnecting : (failure == nil ? .connecting : .refreshing)
         pending = Task { [weak self, authentication, tokens, interceptor, extra, prepared] in
@@ -272,7 +290,7 @@ public final class CryoSSEClient {
                 var input = try prepared.asURLRequest()
                 input.cachePolicy = .reloadIgnoringLocalCacheData
                 input.setValue(self?.lastEventID, forHTTPHeaderField: "Last-Event-ID")
-                // 只复用请求适配，避免普通请求的 retrier 和 SSE 同时刷新或重试。
+                // 只复用请求适配，避免普通请求的 retrier 和 SSE 同时刷新或重试。 Reuse adaptation only. SSE owns refresh and retry decisions.
                 var adapted = await interceptor?.interceptRequest(input, tokenManager: tokens) ?? input
                 if let extra { adapted = try await extra.adapt(adapted) }
                 let current = await authentication?.snapshot()
@@ -280,14 +298,17 @@ public final class CryoSSEClient {
                 guard HTTPOrigin(adapted.url) == HTTPOrigin(input.url) else { throw URLError(.badURL) }
                 self?.open(adapted)
             } catch {
+                // 旧适配器可能在取消并重新连接后才抛错，不能结束新订阅。 An adapter that throws after cancellation must leave the new subscription alone.
+                guard !Task.isCancelled else { return }
                 self?.finish(.failed(.wrapping(error, response: nil, responseData: nil)))
             }
         }
     }
 
     /// 检查登录会话是否匹配，旧会话静默停止。
+    /// Continue only when the snapshot matches the current login. Stop stale sessions silently.
     /// - Parameter snapshot: 可选会话快照。
-    /// - Returns: 当前连接能否继续。
+    /// - Returns: 当前连接能否继续。 Whether the current connection can continue.
     private func accepts(_ snapshot: CryoAuthenticationSnapshot?) -> Bool {
         guard let snapshot else { return true }
         if snapshot.state == .loggingOut || (revision != nil && revision != snapshot.revision) {
@@ -299,6 +320,7 @@ public final class CryoSSEClient {
     }
 
     /// 建立一次流式请求，在独立串行队列解析，按顺序回主线程交付。
+    /// Decode the adapted GET on a serial queue and deliver results in order on the main actor.
     /// - Parameter input: 经过请求拦截器适配的 GET 请求。
     private func open(_ input: URLRequest) {
         let decoder = SSEDecoder(SSEParser(lastID: lastEventID, configuration: configuration))
@@ -357,9 +379,10 @@ public final class CryoSSEClient {
     }
 
     /// 逐条检查请求身份，允许在回调中取消，避免提前提交后续消息游标。
+    /// Check the stream for each item so cancellation cannot advance the cursor past the last delivered event.
     /// - Parameters:
-    ///   - output: 同一批数据的解析结果。
-    ///   - stream: 产生结果的请求。
+    ///   - output: 同一批数据的解析结果。 Parsed results for this chunk.
+    ///   - stream: 产生结果的请求。 The request that produced these results.
     private func deliver(_ output: [SSEParser.Output], from stream: DataStreamRequest) {
         for item in output {
             guard request === stream, !stream.isCancelled else { return }
@@ -378,10 +401,11 @@ public final class CryoSSEClient {
     }
 
     /// 处理拒绝的响应，区分永久失败、一次鉴权刷新以及临时错误。
+    /// Handle rejection as terminal, eligible for one refresh, or transient. Never interpret the bounded error body as events.
     /// - Parameters:
-    ///   - response: 服务端响应头。
-    ///   - authorization: 本次请求的鉴权字段。
-    ///   - body: 有界的 HTTP 错误正文，不作为事件解析。
+    ///   - response: 服务端响应头。 HTTP response headers.
+    ///   - authorization: 本次请求的鉴权字段。 The authorization header sent with this request.
+    ///   - body: 有界的 HTTP 错误正文，不作为事件解析。 A bounded HTTP error body excluded from event parsing.
     private func reject(_ response: HTTPURLResponse, authorization: String?, body: Data? = nil) {
         let code = response.statusCode
         if code == 204 { return finish(.closed) }
@@ -403,6 +427,7 @@ public final class CryoSSEClient {
     }
 
     /// 处理传输完成，仅临时网络错误和普通 EOF 可恢复。
+    /// Reconnect only after normal EOF or a transient transport error.
     /// - Parameter error: 底层错误，正常 EOF 时为 nil。
     private func ended(_ error: AFError?) {
         guard let error else { return reconnect(nil) }
@@ -419,9 +444,10 @@ public final class CryoSSEClient {
     }
 
     /// 根据连续失败次数计算指数退避，加上可选抖动，并遵循服务器等待下限。
+    /// Apply exponential backoff and optional jitter while honoring the server’s minimum delay.
     /// - Parameters:
-    ///   - failure: 临时错误，正常 EOF 时为 nil。
-    ///   - retryAfter: HTTP 响应要求的最短等待秒数。
+    ///   - failure: 临时错误，正常 EOF 时为 nil。 A transient failure, or nil at a normal end of stream.
+    ///   - retryAfter: HTTP 响应要求的最短等待秒数。 Minimum delay requested by the server, in seconds.
     private func reconnect(_ failure: CryoFailure?, retryAfter: TimeInterval = 0) {
         guard autoReconnect, retries < (configuration.maximumRetries ?? Int.max) else {
             return finish(failure.map(Update.failed) ?? .closed)
@@ -431,14 +457,15 @@ public final class CryoSSEClient {
         let delay = max(retryAfter, min(configuration.maximumDelay, jittered))
         retries += 1
         start(after: delay)
-        logging.sse("等待 \\(delay) 秒，第 \\(retries) 次重连", failure: failure)
+        logging.sse("等待 \(delay) 秒，第 \(retries) 次重连", failure: failure)
         handler?(.reconnecting(delay, failure))
     }
 
     /// 清理当前订阅后发送唯一终止通知，允许回调内再次连接。
+    /// Clear the subscription before its single terminal update so the callback can reconnect.
     /// - Parameters:
-    ///   - update: 正常关闭或最终失败。
-    ///   - authorization: 核对最终失败所对应的凭证。
+    ///   - update: 正常关闭或最终失败。 Normal closure or terminal failure.
+    ///   - authorization: 核对最终失败所对应的凭证。 Credential to verify before reporting the terminal failure.
     private func finish(_ update: Update, authorization: String? = nil) {
         let receive = handler
         cancel()

@@ -1,29 +1,30 @@
 import Foundation
 import SwiftyJSON
 
-// MARK: - SwiftyJSON 工具扩展
+// MARK: - SwiftyJSON 工具扩展 / SwiftyJSON utilities
 
 /// 在 Swift 值、JSON 文本与二进制数据之间转换。
 /// Converts Swift values, JSON text and serialized data.
 ///
 /// 提供 SwiftyJSON 与 Codable/Decodable 类型之间的便捷转换、复杂 JSON 字符串处理及调试辅助等工具方法。
+/// Convert between SwiftyJSON and Codable values, expand nested JSON and format data for debugging.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// struct User: Codable { let id: Int; let name: String }
 /// let user = CryoSwiftyJSONUtils.decodeFromJson(User.self, from: "{\"id\":1,\"name\":\"Tom\"}")
 /// let jsonString = CryoSwiftyJSONUtils.encodeToString(user)
 /// ```
-/// - Note: 对于嵌套JSON字符串处理可使用 normalize() 方法。
+/// - Note: 对于嵌套JSON字符串处理可使用 normalize() 方法。 Use normalize(_:) for JSON embedded in strings.
 /// - SeeAlso: `CryoSwiftyJSONUtils.decodeFromData`, `CryoSwiftyJSONUtils.encodeToData`
 public enum CryoSwiftyJSONUtils {
 
-    // MARK: - 解码方法（反序列化）
+    // MARK: - 解码方法（反序列化） / Decoding
 
     /// 从 JSON 字符串解码为对象
     /// Decodes a value from JSON text.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let user = CryoSwiftyJSONUtils.decodeFromJson(User.self, from: "{\"id\":1}")
     /// ```
@@ -32,18 +33,13 @@ public enum CryoSwiftyJSONUtils {
     ///   - string: JSON 格式字符串。 JSON text to decode.
     /// - Returns: 解码后的对象，失败返回 nil。 The decoded value or nil on failure.
     public static func decodeFromJson<T: Decodable>(_ type: T.Type, from string: String) -> T? {
-        let sanitizedString = sanitize(string)
-        guard let data = sanitizedString.data(using: .utf8) else {
-            debugPrint("[CryoSwiftyJSONUtils] 字符串转Data失败")
-            return nil
-        }
-        return decodeFromData(type, from: data)
+        decodeFromData(type, from: Data(string.utf8))
     }
 
     /// 从 Data 解码为对象
     /// Decodes a value from JSON bytes.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let user = CryoSwiftyJSONUtils.decodeFromData(User.self, from: data)
     /// ```
@@ -63,7 +59,7 @@ public enum CryoSwiftyJSONUtils {
     /// 从字典或字典数组解码为对象或对象数组
     /// Decodes a dictionary or array of dictionaries.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let user = CryoSwiftyJSONUtils.decodeFromObject(User.self, from: dict)
     /// ```
@@ -82,12 +78,12 @@ public enum CryoSwiftyJSONUtils {
         }
     }
 
-    // MARK: - 编码方法（序列化）
+    // MARK: - 编码方法（序列化） / Encoding
 
     /// 编码对象为 Data
     /// Encodes a value as JSON bytes.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let data = CryoSwiftyJSONUtils.encodeToData(user)
     /// ```
@@ -106,7 +102,7 @@ public enum CryoSwiftyJSONUtils {
     /// 编码对象为 JSON 字符串
     /// Encodes a value as JSON text.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let jsonString = CryoSwiftyJSONUtils.encodeToString(user)
     /// ```
@@ -122,7 +118,7 @@ public enum CryoSwiftyJSONUtils {
     /// 编码对象为字典
     /// Encodes a value as a dictionary.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let dict = CryoSwiftyJSONUtils.encodeToDictionary(user)
     /// ```
@@ -136,7 +132,7 @@ public enum CryoSwiftyJSONUtils {
     /// 编码数组为字典数组
     /// Encodes an array as dictionaries.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let dicts = CryoSwiftyJSONUtils.encodeToDictionaries([user])
     /// ```
@@ -147,52 +143,42 @@ public enum CryoSwiftyJSONUtils {
         return try? JSON(data: data).arrayObject as? [[String: Any]]
     }
 
-    // MARK: - 复杂JSON处理
+    // MARK: - 复杂JSON处理 / Nested JSON handling
 
-    /// 规范化 JSON 字符串（处理嵌套 JSON 字符串问题）
-    /// Normalizes JSON text containing nested JSON strings.
+    /// 将字符串中的 JSON 对象或数组展开一层，普通文本和转义字符保持原意。
+    /// Expand one layer of JSON-encoded objects or arrays while preserving ordinary text and escapes.
     ///
-    /// ### 使用示例
-    /// ```swift
-    /// let normalized = CryoSwiftyJSONUtils.normalize(jsonString)
-    /// ```
-    /// - Parameter jsonString: 原始 JSON 字符串。 JSON text to process.
-    /// - Returns: 规范化后的字符串（去除部分转义和嵌套结构），失败返回 nil。 Normalized JSON text or nil on failure.
+    /// - Parameter jsonString: 合法的 JSON 文本。 A complete JSON document.
+    /// - Returns: 转换后的 JSON，输入无效时返回 nil。 The normalized JSON, or nil for invalid input.
     public static func normalize(_ jsonString: String) -> String? {
-        let pattern = #"("([^"]+)"\s*:\s*)"(\[.*?\]|\{.*?\})""#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
-            return nil
+        guard let root = try? JSONSerialization.jsonObject(with: Data(jsonString.utf8), options: .fragmentsAllowed)
+        else { return nil }
+
+        // 只遍历原有结构，不反复解析新展开的字段。 Visit only the original tree.
+        var changed = false
+        func expand(_ value: Any) -> Any {
+            if let object = value as? [String: Any] { return object.mapValues(expand) }
+            if let array = value as? [Any] { return array.map(expand) }
+            guard let text = value as? String,
+                  let first = text.first(where: { !$0.isWhitespace }), first == "{" || first == "[",
+                  let nested = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { return value }
+            changed = true
+            return nested
         }
 
-        let modifiedString = regex.stringByReplacingMatches(
-            in: jsonString,
-            options: [],
-            range: NSRange(location: 0, length: jsonString.utf16.count),
-            withTemplate: #"$1$3"#
-        )
-
-        return modifiedString.replacingOccurrences(of: "\\", with: "")
+        let result = expand(root)
+        guard changed else { return jsonString }
+        guard let data = try? JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
-    // MARK: - 辅助方法
-
-    /// 预处理 JSON 字符串，去除换行和空白
-    ///
-    /// - Parameter string: 原始字符串
-    /// - Returns: 预处理后的字符串
-    private static func sanitize(_ string: String) -> String {
-        return string
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    // MARK: - SwiftyJSON 扩展方法
+    // MARK: - SwiftyJSON 扩展方法 / SwiftyJSON extensions
 
     /// 将 JSON 对象转换为美化的字符串
     /// Formats a JSON object for display.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let pretty = CryoSwiftyJSONUtils.toPrettyJSONString(json)
     /// ```
@@ -208,7 +194,7 @@ public enum CryoSwiftyJSONUtils {
     /// 将 Data 转换为美化的 JSON 字符串
     /// Formats serialized JSON for display.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let pretty = CryoSwiftyJSONUtils.dataToPrettyJSONString(data)
     /// ```
@@ -223,9 +209,10 @@ public enum CryoSwiftyJSONUtils {
         }
     }
 
-    // MARK: - 调试工具
+    // MARK: - 调试工具 / Debug tools
 
     /// 调试日志（仅 DEBUG 构建输出）
+    /// Write diagnostics only in debug builds.
     ///
     /// - Parameter message: 日志内容
     private static func debugPrint(_ message: Any) {
@@ -235,20 +222,21 @@ public enum CryoSwiftyJSONUtils {
     }
 }
 
-// MARK: - CryoJSONString 属性包装器
+// MARK: - CryoJSONString 属性包装器 / CryoJSONString property wrapper
 
 /// 将 Codable 值作为 JSON 字符串存入外层数据。
 /// Stores a Codable value as a JSON string inside its enclosing representation.
 ///
 /// 用于属性为 JSON 字符串的字段，自动进行解码或编码。
+/// Automatically encode or decode a property stored as JSON text.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// struct Wrapper: Codable {
 ///     @CryoJSONString var value: User
 /// }
 /// ```
-/// - Note: 支持嵌套 JSON 的自动解析。
+/// - Note: 支持嵌套 JSON 的自动解析。 Decodes nested JSON automatically.
 @propertyWrapper
 public struct CryoJSONString<T: Codable>: Codable {
     /// 解码后的 Swift 值。
@@ -271,13 +259,7 @@ public struct CryoJSONString<T: Codable>: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let jsonString = try container.decode(String.self)
-        guard let jsonData = jsonString.data(using: .utf8) else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "JSON string is not valid UTF-8"
-            )
-        }
-        self.wrappedValue = try JSONDecoder().decode(T.self, from: jsonData)
+        wrappedValue = try JSONDecoder().decode(T.self, from: Data(jsonString.utf8))
     }
 
     /// 将被包装的值编码为单个 JSON 字符串。
@@ -288,20 +270,11 @@ public struct CryoJSONString<T: Codable>: Codable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         let jsonData = try JSONEncoder().encode(wrappedValue)
-        guard let jsonString = String(data: jsonData, encoding: .utf8) else {
-            throw EncodingError.invalidValue(
-                wrappedValue,
-                EncodingError.Context(
-                    codingPath: [],
-                    debugDescription: "Encoded JSON data is not valid UTF-8"
-                )
-            )
-        }
-        try container.encode(jsonString)
+        try container.encode(String(decoding: jsonData, as: UTF8.self))
     }
 }
 
-// MARK: - SwiftyJSON 扩展
+// MARK: - SwiftyJSON 扩展 / SwiftyJSON extensions
 
 /// 格式化 JSON 或将其解码为原生模型。
 /// Formats JSON and decodes Swift models.
@@ -309,7 +282,7 @@ public extension JSON {
     /// 转换为美化的 JSON 字符串
     /// Formats this JSON value for display.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let pretty = json.toPrettyString()
     /// ```
@@ -321,7 +294,7 @@ public extension JSON {
     /// 转换为 Decodable 模型对象
     /// Decodes this JSON value into the requested model.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let user = json.toModel(User.self)
     /// ```
@@ -335,7 +308,7 @@ public extension JSON {
     /// 转换为 Decodable 模型数组
     /// Decodes this JSON array into the requested model type.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let users = json.toModelArray(User.self)
     /// ```

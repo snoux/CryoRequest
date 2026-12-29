@@ -8,13 +8,14 @@ import SwiftyJSON
 ///
 /// 默认仅在内存中保存凭证。传入 ``CryoKeychainStore`` 后，初始化时尝试恢复一次。
 /// 登录与退出先同步更新存储，再发布新状态。存储失败时保留上一次成功提交的会话。
-/// - Important: 本地恢复只表示存在凭证，服务端仍可拒绝已过期的凭证。
+/// - Important: 本地恢复只表示存在凭证，服务端仍可拒绝已过期的凭证。 A restored credential can still expire or be rejected by the server.
 @MainActor @Observable
 public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionManaging {
     /// 进程内共享的内存会话。需要钥匙串、刷新策略或账号隔离时，请创建独立实例。
     /// The shared in-memory session. Create your own for persistence, refresh or account isolation.
     ///
     /// 将此实例赋给客户端配置的 ``CryoRequestConfiguration/authSession``。
+    /// Assign this session to the client’s `authSession`.
     public static let shared = CryoSession()
 
     nonisolated let flightScope = FlightScope()
@@ -39,6 +40,7 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
     ///
     /// 最多缓存最新状态，慢消费者可能跳过中间变化。取消消费任务或释放会话时结束。
     /// 需要逐次处理登录或切换账号时请使用 ``observeLoginState(deliverCurrent:_:)``。
+    /// Only the latest state is buffered. Use `observeLoginState(deliverCurrent:_:)` for every change. Cancellation or session deallocation ends the stream.
     public var loginStates: AsyncStream<Bool> { observers.stream(initial: isLoggedIn) }
 
     /// 会话输入校验错误，不包含凭据内容。
@@ -65,17 +67,21 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
     /// Notifies the host on the main thread after login or logout. Switching accounts also emits true.
     ///
     /// 设置闭包时不重播初始化结果，启动时应读取一次 ``isLoggedIn``。引用持有者时使用弱引用。
+    /// Read `isLoggedIn` at startup. Registering the callback does not replay the initial state. Capture the owner weakly.
     @ObservationIgnored public var onLoginChange: (@MainActor (Bool) -> Void)?
 
     private var state: CryoAuthenticationState = .unauthenticated
     @ObservationIgnored private var token: String?
     /// 同一会话可能同时绑定多个客户端。只记录已成功通知的旧版本。
+    /// Clients sharing a session notify once per invalidated revision.
     @ObservationIgnored fileprivate var notifiedRevision: UUID?
     /// 已确认失效但可能由静默订阅先清理的会话，下一次登录后立即失效。
+    /// Keep a silent invalidation available for notification until the next login.
     @ObservationIgnored fileprivate var invalidatedRevision: UUID?
     @ObservationIgnored private var pendingRefresh: Task<String?, Never>?
     @ObservationIgnored private var refreshID: UUID?
     /// 临时网络或写入错误不能视为服务端明确拒绝刷新。
+    /// A network or storage error can leave the refresh outcome unknown.
     @ObservationIgnored fileprivate var refreshUnavailable = false
     private let store: (any CryoTokenStoring)?
     private let refresh: (@Sendable (String) async throws -> String?)?
@@ -166,6 +172,7 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
     }
 
     /// 新登录边界使旧刷新立即失去写入资格，即使刷新服务忽略取消也不会覆盖新账号。
+    /// A login change prevents an older refresh from overwriting new credentials even if it ignores cancellation.
     private func commit(_ value: String?) {
         pendingRefresh?.cancel()
         pendingRefresh = nil
@@ -208,6 +215,7 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
     }
 
     /// 在同一主线程隔离区校验请求版本并取得旧凭证，防止协调器等待期间切换账号。
+    /// Check the revision and read the old token in the same main actor turn.
     func refreshToken(for expected: UUID) async -> String? {
         guard let refresh, let current = token, isLoggedIn, revision == expected else { return nil }
         if let pendingRefresh {
@@ -282,9 +290,11 @@ public final class CryoSession: CryoTokenManaging, CryoAuthenticationSessionMana
 }
 
 /// 仅对显式绑定 CryoSession 的客户端启用失效规则。HTTP 失败在重试决策后处理。
+/// Only explicit sessions apply expiry rules. Evaluate HTTP failures after retry decisions. Session state is main-actor isolated and handlers are fixed at initialization.
 /// 继承默认拦截器的并发声明。会话由主执行器管理，规则与通知闭包在初始化后固定。
 final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     /// 仅实际清理成功后设置，日志可能在后台同步读取。
+    /// Set only after successful cleanup. Background logging may read this flag.
     private let invalidated = OSAllocatedUnfairLock(initialState: false)
     var didInvalidate: Bool { invalidated.withLock { $0 } }
     let session: CryoSession
@@ -304,12 +314,14 @@ final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     }
 
     /// 保留原始状态、正文和会话版本。无 JSON 或正文不完整时沿用 HTTP 错误。
+    /// Keep status, body and session revision. Use the HTTP error if the body is incomplete or invalid.
     func httpFailure(status: Int, data: Data?, revision: UUID?, error: Error? = nil) -> CryoFailure? {
         guard let cause = handleHTTPStatusCode(status, data: data, underlyingError: error) else { return nil }
         return CryoFailure.wrapping(cause, response: nil, responseData: data, authenticationRevision: revision)
     }
 
     /// HTTP 失败可同时匹配两类码，业务成功的 2xx 不触发失效。
+    /// HTTP failures may match either code. A successful business response never expires a session.
     func matches(_ failure: CryoFailure) -> Bool {
         switch failure.kind {
         case .authenticationExpired, .http:
@@ -321,11 +333,12 @@ final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     }
 
     /// 在主执行器完成凭证比对、退出和通知。返回是否应跳过本次全局失败回调。
+    /// Verify credentials, sign out and notify on the main actor. Return true to suppress the general failure callback.
     @MainActor @discardableResult
     func expire(_ failure: CryoFailure, authorization: String?) -> Bool {
         guard matches(failure), let revision = failure.authenticationRevision, let authorization else { return false }
         if revision == session.notifiedRevision { return onExpired != nil }
-        // 静默订阅可清理失效会话，但不能消耗其他读取者的专属提示。
+        // 静默订阅可清理失效会话，但不能消耗其他读取者的专属提示。 Silent cleanup leaves other subscribers eligible for an expiry notice.
         if revision == session.invalidatedRevision, !session.isLoggedIn, let onExpired {
             session.notifiedRevision = revision
             onExpired(failure)
@@ -345,11 +358,13 @@ final class SessionInterceptor: CryoDefaultInterceptor, @unchecked Sendable {
     }
 
     /// 业务失败在解析完成后才可判断。未设置专属回调时保留原全局回调时序。
+    /// Check business errors after decoding and preserve callback order when no expiry handler is installed.
     override func handleFailure(_ failure: CryoFailure, request: URLRequest?) {
         handleFailure(failure, request: request, afterDecision: {})
     }
 
     /// 业务失效可能异步清理会话，日志必须等凭证核对完成再判断是否退出。
+    /// Wait for the credential check before logging whether the session ended.
     func handleFailure(_ failure: CryoFailure, request: URLRequest?, afterDecision: @escaping @Sendable () -> Void) {
         guard failure.kind == .business, matches(failure) else {
             super.handleFailure(failure, request: request)

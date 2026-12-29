@@ -25,6 +25,7 @@ public final class CryoSessionObservation {
 }
 
 /// 会话仅弱引用监听对象，回调释放不依赖下一次状态变化。
+/// Weak references let observers release callbacks immediately.
 @MainActor
 final class LoginObservers {
     private struct Entry {
@@ -55,6 +56,7 @@ final class LoginObservers {
     }
 
     /// 观察者可同步触发下一次提交，此时停止派发过期状态。
+    /// Stop delivering stale state if an observer commits a newer change.
     func publish(_ value: Bool, isCurrent: () -> Bool) {
         for stream in streams.values { stream.yield(value) }
         for entry in entries.values {

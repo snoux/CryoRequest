@@ -1,7 +1,7 @@
 import Foundation
 import Alamofire
 
-// 多实例池，支持泛型队列
+// 多实例池，支持泛型队列 Pool of typed upload queues.
 /// 按标识和模型类型管理上传队列。
 /// Manages named upload queues by response model type.
 public actor CryoUploadManagerPool {

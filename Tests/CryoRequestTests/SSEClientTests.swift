@@ -66,6 +66,43 @@ private actor RefreshTokens: CryoTokenManaging {
 }
 
 final class SSEClientTests: XCTestCase {
+    /// 第一次适配挂起，取消抛错只能影响旧连接。第二次应收到服务器的 403。 Cancelling the suspended adapter must leave the second connection free to report HTTP 403.
+    @MainActor func testReconnectWhileCancelledAdapterThrows() async {
+        actor Adapter: CryoRequestAdapter {
+            /// 让测试在第一次适配真正开始后再取消。 Wait for the first adaptation to start before cancellation.
+            let entered: XCTestExpectation
+            private var first = true
+            init(_ entered: XCTestExpectation) { self.entered = entered }
+            func adapt(_ request: URLRequest) async throws -> URLRequest {
+                if first {
+                    first = false
+                    entered.fulfill()
+                    try await Task.sleep(for: .seconds(10))
+                }
+                return request
+            }
+        }
+        let entered = expectation(description: "首次适配")
+        let done = expectation(description: "新连接收到响应")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SSEStub.self]
+        let stream = CryoRequest {
+            $0.baseURL = "https://example.invalid"
+            $0.session = Session(configuration: config)
+            $0.requestAdapter = Adapter(entered)
+        }.sseClient(path: "/forbidden")
+        stream.connect { _ in XCTFail("已取消的连接不应回调") }
+        await fulfillment(of: [entered], timeout: 2)
+        stream.cancel()
+        stream.connect { update in
+            guard case .failed(let failure) = update else { return XCTFail("意外的连接状态") }
+            XCTAssertEqual(failure.statusCode, 403)
+            done.fulfill()
+        }
+        await fulfillment(of: [done], timeout: 2)
+        withExtendedLifetime(stream) {}
+    }
+
     func testEveryByteBoundary() {
         let raw = "\u{FEFF}: ping\r\nretry: 1234\rretry: -5\nretry: 2.0\nid: 7\r\r" +
             "id: x\0y\nevent: 订单\r\ndata:  😀:x\r\ndata: b\n\ndata\n\nid\ndata: z\n\n" +

@@ -51,7 +51,7 @@ CryoRequest 是基于 Alamofire 的 Swift 网络请求库，支持 async/await �
 }
 ```
 
-在 SwiftUI 工程的 `ContentView.swift` 中依次放入第 2 至 4 步的 Swift 代码。将示例域名和接口路径换成你的服务。
+**先离线跑一次。** 用第 2 至 4 步的 Swift 代码依次替换 SwiftUI 工程的 `ContentView.swift` 内容。用 Debug 运行，页面会显示「小明、小林」，无需服务器。
 
 ```swift
 import SwiftUI
@@ -62,6 +62,7 @@ let memberRule: CryoResponseConfiguration = .standard(successCodes: [0])
 let API = CryoRequest {
     $0.baseURL = "https://api.example.com"
     $0.responseConfig = memberRule // 校验 code，成功后取出 data
+    $0.stubEnabled = true // 仅用于这次离线演示，接入真实服务时删除
 }
 ```
 
@@ -71,7 +72,9 @@ let API = CryoRequest {
 
 ```swift
 // 定义接口时不会发送请求。
-let members = CryoEndpoint(path: "/members", method: .get)
+let members = CryoEndpoint(path: "/members", method: .get, stub: .json(
+    #"{"code":0,"message":"成功","data":{"total":2,"list":[{"id":1,"name":"小明"},{"id":2,"name":"小林"}]}}"#
+))
 
 // 对应 list 中的一个对象，只声明页面需要的字段。
 struct Member: Decodable, Sendable {
@@ -102,6 +105,8 @@ struct ContentView: View {
     }
 }
 ```
+
+**切换到真实接口。** 删除第 2 步的 `$0.stubEnabled = true` 和第 3 步的 `stub:` 参数，换成自己的域名和路径。后续示例默认已切换。开启模拟时，未配置模拟响应的普通请求默认失败，Release 会拒绝发送普通请求。
 
 **调用 `request()` 后，准备完成就会自动发送。** 下单、删除等操作可以提前定义 `CryoEndpoint`，等用户确认后再调用 `request()`。
 
@@ -597,6 +602,8 @@ let submit = CryoEndpoint(path: "/orders", duplicatePolicy: .reject)
 | `.reject` | 拦截后来的相同请求，返回重复请求错误（`.duplicate`） |
 
 同一客户端按预处理后的实际请求比较，Token、签名或参数不同会分开发送。传输结束后再调用会重新发送。共享请求的同一公共错误只通知一次，各自仍能处理失败。
+
+共享时，每次调用都可以用 `.progress` 监听上传进度。取消一个结果不会影响其他调用。同一结果重复设置回调时，以最后一次为准。
 
 使用自定义编码、Session 拦截器或无法识别凭证版本时，即使设置了 `.share` 或 `.reject`，请求也会独立发送。
 

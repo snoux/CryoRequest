@@ -1,8 +1,10 @@
 import Foundation
 
 /// 每个 Token 存储、每次登录只允许一个在途刷新。等待者取消不影响其他请求。
+/// Share one refresh per token store and login. Cancelling one waiter leaves others active.
 actor TokenRefreshCoordinator {
     /// 刷新接口自身返回 401 时不可等待自己。
+    /// Prevent a refresh request that receives a 401 from waiting on itself.
     @TaskLocal static var isRefreshing = false
     static let shared = TokenRefreshCoordinator()
 
@@ -13,10 +15,11 @@ actor TokenRefreshCoordinator {
     private var flights: [Key: Task<Bool, Never>] = [:]
 
     /// 仅在当前请求所属会话仍有效时复用或刷新凭证。
+    /// Reuse or refresh credentials only for the request’s current session.
     func refresh(_ manager: CryoTokenManaging, authorization: String?,
                  session: CryoAuthenticationSessionManaging?, revision: UUID?) async -> Bool {
         guard await Self.isCurrent(session, revision), !Task.isCancelled else { return false }
-        // 值类型可显式提供共享存储。没有标识时不合并，避免误用其他账号凭证。
+        // 值类型可显式提供共享存储。没有标识时不合并，避免误用其他账号凭证。 Value types may supply a shared store. Keep unknown stores separate to avoid crossing accounts.
         let storage = manager.refreshIdentity ?? NSObject()
         let key = Key(storage: ObjectIdentifier(storage), revision: revision)
         let success: Bool
@@ -24,7 +27,7 @@ actor TokenRefreshCoordinator {
             success = await existing.value
         } else {
             let task = Task {
-                // 迟到的 401 可能对应已经被其他请求替换的 Bearer。
+                // 迟到的 401 可能对应已经被其他请求替换的 Bearer。 A late 401 can refer to a token another request has already replaced.
                 if let authorization, authorization.hasPrefix("Bearer "),
                    let token = await manager.getToken(), !token.isEmpty,
                    authorization != "Bearer " + token {

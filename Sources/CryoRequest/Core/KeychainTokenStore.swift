@@ -2,6 +2,7 @@ import Foundation
 import Security
 
 /// 拒绝无法安全放入 Bearer 请求头的空值及分隔符。
+/// Reject empty tokens and separators unsafe in a Bearer header.
 func isValidSessionToken(_ value: String) -> Bool {
     !value.isEmpty && value.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
 }
@@ -104,7 +105,7 @@ public struct CryoKeychainStore: CryoTokenStoring {
 
         let item = query.merging(attributes) { _, new in new }
         let addStatus = SecItemAdd(item as CFDictionary, nil)
-        // 其他调用同时写入时，更新已存在的条目。
+        // 其他调用同时写入时，更新已存在的条目。 Update the existing item if another writer inserted it first.
         let status = addStatus == errSecDuplicateItem
             ? SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
             : addStatus

@@ -2,22 +2,21 @@ import Foundation
 import SwiftyJSON
 import Alamofire
 
-// MARK: - SwiftyJSON 模型转换扩展（主队列回调）
+// MARK: - SwiftyJSON 模型转换扩展（主队列回调） / SwiftyJSON model callbacks
 
 /// CryoResult + SwiftyJSON模型转换扩展
+/// Convert SwiftyJSON values to a model or list on the callback path with optional key selection or custom parsing.
 ///
-/// 提供基于 SwiftyJSON 的模型与模型数组的主队列回调方式（支持可选 keyPath 与自定义解析）
-///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// result.rawJSONModel(User.self) { user in
-///     // 成功回调
+///     // 成功回调 On success
 /// }
 /// ```
 public extension CryoResult {
 
     /// 响应为 SwiftyJSON 对象，并直接转换为模型
-    /// Parses a model array from the raw JSON body without business checks using the model initializer.
+    /// Parses one model from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型，需实现 CryoJSONParseable 协议。 Target type for the model or array elements.
@@ -53,7 +52,7 @@ public extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON 对象，并使用自定义闭包解析为模型
-    /// Parses a model array from the raw JSON body without business checks using the supplied parser.
+    /// Parses one model from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
     ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
@@ -87,7 +86,7 @@ public extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON 对象，并直接转换为模型数组
-    /// Parses one model from the raw JSON body without business checks using the model initializer.
+    /// Parses a model array from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型，需实现 CryoJSONParseable 协议。 Target type for the model or array elements.
@@ -107,7 +106,7 @@ public extension CryoResult {
     }
 
     /// 响应为 SwiftyJSON 对象，并用自定义闭包解析为模型数组
-    /// Parses one model from the raw JSON body without business checks using the supplied parser.
+    /// Parses a model array from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
@@ -127,20 +126,19 @@ public extension CryoResult {
     }
 }
 
-// MARK: - SwiftyJSON 拦截器模型转换扩展（主队列回调）
+// MARK: - SwiftyJSON 拦截器模型转换扩展（主队列回调） / Validated SwiftyJSON model callbacks
 
-/// CryoResult + SwiftyJSON拦截器模型转换扩展
-///
 /// 支持结合拦截器方式下的 SwiftyJSON 转模型（含 keyPath 或自定义闭包）
+/// Decode validated models using a key path or a custom closure.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// result.jsonModel(User.self) { user in }
 /// ```
 public extension CryoResult {
 
     /// 从拦截器获取 SwiftyJSON 对象并转换为模型，失败时返回统一失败信息。
-    /// Parses a model array from validated business JSON using the model initializer.
+    /// Parses one model from validated business JSON using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型，需实现 `CryoJSONParseable` 和 `Sendable`。 Target type for the model or array elements.
@@ -173,7 +171,7 @@ public extension CryoResult {
     }
 
     /// 从拦截器获取 SwiftyJSON 对象，使用自定义闭包转换为模型并返回统一失败信息。
-    /// Parses a model array from validated business JSON using the supplied parser.
+    /// Parses one model from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
     ///   - parser: 将 JSON 转换为模型的自定义闭包。 Converts the selected JSON value into a model.
@@ -204,7 +202,7 @@ public extension CryoResult {
     }
 
     /// 从拦截器获取 SwiftyJSON 对象并转换为模型数组，失败时返回统一失败信息。
-    /// Parses one model from validated business JSON using the model initializer.
+    /// Parses a model array from validated business JSON using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 数组元素类型，需实现 `CryoJSONParseable` 和 `Sendable`。 Target type for the model or array elements.
@@ -228,7 +226,7 @@ public extension CryoResult {
     }
 
     /// 从拦截器获取 SwiftyJSON 对象，使用自定义闭包转换为数组并返回统一失败信息。
-    /// Parses one model from validated business JSON using the supplied parser.
+    /// Parses a model array from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
     ///   - keyPath: 在 extractData 输出中读取单个字面字段名。nil 使用业务根节点。多层路径请使用 json(keyPath:)。 A single literal key. Dots are part of the name.
@@ -252,6 +250,7 @@ public extension CryoResult {
     }
 
     /// 执行拦截后的 SwiftyJSON 转换，并将所有失败统一为 `CryoFailure`。
+    /// Convert validated responses and report failures as CryoFailure.
     private func interceptJSONValue<T: Sendable>(
         transform: @escaping @Sendable (JSON) throws -> T,
         success: @escaping @MainActor @Sendable (T) -> Void,
@@ -264,13 +263,12 @@ public extension CryoResult {
     }
 }
 
-// MARK: - SwiftyJSON 模型转换扩展（Async）
+// MARK: - SwiftyJSON 模型转换扩展（Async） / Async SwiftyJSON conversion
 
-/// CryoResult + SwiftyJSON模型转换异步扩展
-///
 /// 提供 await/async 风格的 SwiftyJSON 转模型（含 keyPath、自定义闭包、拦截器）
+/// Decode models asynchronously with optional key paths, custom parsing and response validation.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// let user = try await result.rawJSONModel(User.self)
 /// let users = try await result.jsonModels(User.self)
@@ -278,7 +276,7 @@ public extension CryoResult {
 public extension CryoResult {
 
     /// await 方式，SwiftyJSON -> 单模型
-    /// Parses a model array from the raw JSON body without business checks using the model initializer.
+    /// Parses one model from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型。 Target type for the model or array elements.
@@ -293,7 +291,7 @@ public extension CryoResult {
     }
 
     /// await 方式，SwiftyJSON -> 单模型，支持自定义闭包
-    /// Parses a model array from the raw JSON body without business checks using the supplied parser.
+    /// Parses one model from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
     ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
@@ -307,7 +305,7 @@ public extension CryoResult {
     }
 
     /// await 方式，SwiftyJSON -> 模型数组
-    /// Parses one model from the raw JSON body without business checks using the model initializer.
+    /// Parses a model array from the raw JSON body without business checks using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型。 Target type for the model or array elements.
@@ -319,7 +317,7 @@ public extension CryoResult {
     }
 
     /// await 方式，SwiftyJSON -> 模型数组，支持自定义闭包
-    /// Parses one model from the raw JSON body without business checks using the supplied parser.
+    /// Parses a model array from the raw JSON body without business checks using the supplied parser.
     ///
     /// - Parameters:
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.
@@ -331,7 +329,7 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON -> 单模型
-    /// Parses a model array from validated business JSON using the model initializer.
+    /// Parses one model from validated business JSON using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型。 Target type for the model or array elements.
@@ -350,7 +348,7 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON+自定义闭包 -> 单模型
-    /// Parses a model array from validated business JSON using the supplied parser.
+    /// Parses one model from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
     ///   - parser: 后台执行的线程安全解析闭包。 Converts the selected JSON value into a model.
@@ -368,7 +366,7 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON -> 模型数组
-    /// Parses one model from validated business JSON using the model initializer.
+    /// Parses a model array from validated business JSON using the model initializer.
     ///
     /// - Parameters:
     ///   - type: 模型类型。 Target type for the model or array elements.
@@ -387,7 +385,7 @@ public extension CryoResult {
     }
 
     /// await 方式，拦截器+SwiftyJSON+自定义闭包 -> 模型数组
-    /// Parses one model from validated business JSON using the supplied parser.
+    /// Parses a model array from validated business JSON using the supplied parser.
     ///
     /// - Parameters:
     ///   - keyPath: 可选，单个字面字段名（不拆分点号）。 A single literal key. Dots are part of the name.

@@ -18,7 +18,7 @@ private actor TestTokens: CryoTokenManaging {
     }
 }
 
-/// 使用独立的 Session，无需真实服务器，不注册全局 URLProtocol。
+/// 使用独立的 Session，无需真实服务器，不注册全局 URLProtocol。 Use an isolated session without a server or global URLProtocol registration.
 final class LifecycleStub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -157,7 +157,7 @@ final class NetworkLifecycleTests: XCTestCase {
         }
     }
 
-    /// 一个订阅在第二行失败时，另一个订阅仍能读到全部分片。
+    /// 一个订阅在第二行失败时，另一个订阅仍能读到全部分片。 A failure on the second line must not interrupt the other reader.
     func testStreamDecodeFailureIsLocalAndTerminal() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LifecycleStub.self]
@@ -356,6 +356,38 @@ final class NetworkLifecycleTests: XCTestCase {
         await manager.removeAllTasks(shouldDeleteFile: false)
     }
 
+    /// 连续无效上传应逐项失败，最后的有效任务仍能拿到并发名额。 Invalid uploads must fail individually and leave a slot for the next valid task.
+    @MainActor func testUploadQueueSkipsInvalidFilesAndReportsStart() async throws {
+        let api = CryoRequest {
+            $0.baseURL = base
+            $0.session = network().getConfiguration().session
+        }
+        let manager = try api.uploadManager(.init(path: "/wait"), identifier: "invalid",
+                                            model: Payload.self, maxConcurrentUploads: 1)
+        let file = CryoUploadFile(data: Data([1]), fileName: "test.txt")
+        let first = await manager.addTask(files: [file])
+        await manager.startTask(id: first)
+        for _ in 0..<256 {
+            let id = await manager.addTask(files: [])
+            await manager.startTask(id: id)
+        }
+        let last = await manager.addTask(files: [file])
+        let started = expectation(description: "末尾任务启动")
+        var reported = false
+        await manager.uploadDidUpdate { task in
+            if task.id == last, task.state == .uploading, !reported {
+                reported = true
+                started.fulfill()
+            }
+        }
+        await manager.startTask(id: last)
+        await manager.cancelTask(id: first)
+        await fulfillment(of: [started], timeout: 3)
+        let failures = await manager.failedTasks()
+        XCTAssertEqual(failures.count, 256)
+        await manager.cancelTask(id: last)
+    }
+
     func testUploadDeleteReleasesSlot() async throws {
         let manager = CryoUploadManager<Payload>(uploadURL: URL(string: base + "/wait")!, maxConcurrentUploads: 1,
                                              interceptor: CryoDefaultInterceptor(), session: network().getConfiguration().session)
@@ -423,6 +455,76 @@ final class NetworkLifecycleTests: XCTestCase {
         let calls = await tokens.calls
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(try JSONDecoder().decode(Payload.self, from: Data(contentsOf: file)).value, 42)
+    }
+
+    /// 不等待网络传输进度，手动切换状态也应按顺序通知单任务订阅者。 Verify ordered state updates even without progress events.
+    @MainActor func testDownloadStateUpdatesWithoutProgress() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LifecycleStub.self]
+        let manager = CryoDownloadManager(baseURL: URL(string: base), maxConcurrentDownloads: 1,
+                                          session: Session(configuration: config))
+        var states = [CryoDownloadState]()
+        let done = expectation(description: "取消通知")
+        await manager.onDownloadDidUpdate { task in
+            states.append(task.state)
+            if task.state == .cancelled { done.fulfill() }
+        }
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let id = await manager.addTask(pathOrURL: "/wait", destination: target)
+        await manager.startTask(id: id)
+        await manager.pauseTask(id: id)
+        await manager.resumeTask(id: id)
+        await manager.cancelTask(id: id)
+        await fulfillment(of: [done], timeout: 2)
+        XCTAssertEqual(states, [.downloading, .paused, .downloading, .cancelled])
+    }
+
+    /// 一个已完成、一个已暂停的下载，整体进度应为一半，且剩余任务均已暂停。 One completed and one paused download should report half progress and a paused batch.
+    @MainActor func testPausedDownloadBatchKeepsCompletedProgress() async {
+        let manager = CryoDownloadManager(session: network().getConfiguration().session)
+        let completed = expectation(description: "首项已完成")
+        let paused = expectation(description: "剩余任务已暂停")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        await manager.onDownloadDidUpdate { task in
+            if task.state == .completed { completed.fulfill() }
+        }
+        _ = await manager.startDownload(pathOrURL: base + "/ok", destination: file)
+        await fulfillment(of: [completed], timeout: 3)
+        let waiting = await manager.startDownload(pathOrURL: base + "/wait",
+                                                  destination: file.appendingPathExtension("waiting"))
+        var received = false
+        await manager.onProgressUpdate { value, state in
+            if state == .paused && !received {
+                received = true
+                XCTAssertEqual(value, 0.5)
+                paused.fulfill()
+            }
+        }
+        await manager.pauseTask(id: waiting)
+        await fulfillment(of: [paused], timeout: 2)
+        await manager.cancelTask(id: waiting)
+    }
+
+    /// 删除队首、队尾和中间任务后，重复启动保留原顺序，重新加入排到末尾。 Remove head, tail and middle entries. Duplicates keep their place and reinsertions go last.
+    func testPendingTransferOrder() {
+        var queue = PendingTransfers()
+        let ids = (0..<6).map { _ in UUID() }
+        for id in ids { queue.append(id) }
+        queue.remove(ids[0])
+        queue.remove(ids[5])
+        queue.remove(ids[3])
+        queue.remove(ids[3])
+        queue.append(ids[2])
+        queue.append(ids[3])
+        for i in [1, 2, 4, 3] {
+            XCTAssertEqual(queue.popFirst(), ids[i])
+            XCTAssertFalse(queue.contains(ids[i]))
+        }
+        XCTAssertNil(queue.popFirst())
+        queue.append(ids[0])
+        XCTAssertEqual(queue.popFirst(), ids[0])
+        XCTAssertNil(queue.popFirst())
     }
 
     func testMissingDownloadBaseURLReportsFailureBeforeSending() async throws {

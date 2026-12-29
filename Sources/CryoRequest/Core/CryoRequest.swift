@@ -5,9 +5,10 @@ import Alamofire
 /// A dictionary of sendable request parameters with mixed value types.
 ///
 /// 值需要符合所选编码器的格式要求。
+/// Values must match the selected encoding.
 public typealias CryoParameters = [String: any Sendable]
 
-// MARK: - 配置对象
+// MARK: - 配置对象 / Configuration
 
 /// 客户端默认配置。单个接口可分别覆盖凭证、请求适配、响应规则和错误处理。
 /// Client defaults for credentials, adaptation, response validation and failure handling.
@@ -56,6 +57,7 @@ public struct CryoRequestConfiguration: Sendable {
     /// Controls matching in-flight requests. Calls run independently by default or when identity cannot be verified.
     ///
     /// 按预处理后的内容比较。无法确认最终请求内容或凭证版本时独立发送。
+    /// Matching uses the prepared request. Uncertain contents or credential revisions force separate transfers.
     public var duplicatePolicy: CryoDuplicatePolicy = .allow
     /// 默认超时时间（秒）
     /// Default timeout in seconds.
@@ -93,10 +95,13 @@ public struct CryoRequestConfiguration: Sendable {
 /// An HTTP and event stream client with fixed settings and live session state.
 public final class CryoRequest: Sendable {
     /// 队列由当前客户端独立持有，仅在调用管理器工厂时登记任务。
+    /// This client owns its queues and registers managers on demand.
     let managers = ClientManagers()
     /// 不同客户端使用独立的在途请求表，即便复用了同一登录会话。
+    /// Each client tracks its own active requests even when clients share a login.
     private let flights = RequestFlights()
     /// 初始化时复制配置，内部的登录会话仍按引用共享。
+    /// Copy configuration values while keeping the same session object.
     private let configuration: CryoRequestConfiguration
 
     /// 使用指定的配置初始化 `CryoRequest` 实例。
@@ -104,7 +109,7 @@ public final class CryoRequest: Sendable {
     ///
     /// - Parameter configuration: 用于初始化 `CryoRequest` 的配置对象。默认为 ``CryoRequestConfiguration``() 的默认实例。 Client settings copied at initialization.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let customConfig = CryoRequestConfiguration(baseURL: "https://api.example.com")
     /// let cryoRequest = CryoRequest(configuration: customConfig)
@@ -119,10 +124,11 @@ public final class CryoRequest: Sendable {
     /// Creates a client by modifying a fresh configuration.
     ///
     /// 此初始化器允许您在创建 `CryoRequest` 实例时，通过一个闭包直接修改默认的 ``CryoRequestConfiguration``。
+    /// Configure the default settings in the initializer closure.
     ///
     /// - Parameter configurator: 一个闭包，接收一个 `inout CryoRequestConfiguration` 参数，允许您在其中修改配置。 Modifies a fresh configuration before the client is created.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let cryoRequest = CryoRequest { config in
     ///     config.baseURL = "https://api.my-app.com"
@@ -139,13 +145,13 @@ public final class CryoRequest: Sendable {
         self.init(configuration: configuration)
     }
 
-    // MARK: - 配置管理 API
+    // MARK: - 配置管理 API / Configuration access
     /// 获取当前 `CryoRequest` 实例所使用的配置。
     /// Returns a configuration copy. Referenced sessions and token managers may still be shared.
     ///
     /// - Returns: 配置的值副本。更改副本的 baseURL 不会改变已有客户端。登录会话、Token 管理器等引用对象可能仍被共享。 A copy of the settings with shared reference objects.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let currentConfig = cryoRequest.getConfiguration()
     /// print("当前基础URL: \(currentConfig.baseURL)")
@@ -160,7 +166,7 @@ public extension CryoRequest {
     /// 立即开始准备并自动发送普通请求，无需订阅读取。
     /// Starts preparing and sending a request immediately, even without a reader. Encoding failures surface on the result. For writes, wait for confirmation before calling this method.
     ///
-    /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。
+    /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。 Define a CryoEndpoint in advance and wait for confirmation before submitting orders or deleting data.
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。 Endpoint settings for this request.
     ///   - query: 追加到 URL 的查询字段，保留同名项。 URL items appended before signing. Duplicate names are preserved.
@@ -175,7 +181,7 @@ public extension CryoRequest {
     /// 立即开始准备并自动发送普通请求，无需订阅读取。
     /// Starts an Encodable request immediately. Query items remain in the URL regardless of body encoding. For writes, wait for confirmation before calling this method.
     ///
-    /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。
+    /// - Important: 下单、删除等写操作请等用户确认后再调用。仅声明接口时使用 CryoEndpoint。 Define a CryoEndpoint in advance and wait for confirmation before submitting orders or deleting data.
     /// - Parameters:
     ///   - endpoint: 接口定义。默认 GET、HEAD、DELETE 参数放在 URL，其余方法写入 JSON 请求体。 Endpoint settings for this request.
     ///   - query: 追加到 URL 的查询字段，保留同名项。 URL items appended before signing. Duplicate names are preserved.
@@ -189,6 +195,7 @@ public extension CryoRequest {
     }
 
     /// 同步编码参数，凭证获取、预处理和传输登记异步完成。
+    /// Encode synchronously, then load credentials, adapt and register asynchronously.
     private func request(_ endpoint: CryoEndpoint, query: CryoParameters?, payload: RequestParameters, headers: [HTTPHeader]) -> CryoResult {
         let config = getConfiguration()
         let policy = RequestPolicy(endpoint, config: config, headers: headers)
@@ -218,7 +225,7 @@ public extension CryoRequest {
                     let request = config.session.request(original, interceptor: adapter)
                         .redirect(using: OriginRedirect(upstream: config.session.redirectHandler))
                         .validate()
-                    // 默认 Session 也要显式启动，避免无订阅的 .allow 请求停在 initialized。
+                    // 默认 Session 也要显式启动，避免无订阅的 .allow 请求停在 initialized。 Explicitly start independent requests even when nobody reads the result.
                     request.resume()
                     return request
                 }

@@ -30,6 +30,7 @@ public struct CryoLogConfiguration: Sendable {
     public var level: Level = .debug
     #else
     /// Release 即使显式设置为 debug 也不会输出。
+    /// Release builds never log, even at debug level.
     public var level: Level = .off
     #endif
     /// 详细日志中显示脱敏后的请求头。
@@ -63,6 +64,7 @@ public struct CryoLogConfiguration: Sendable {
     private var embeddedKeys: Set<String> = []
 
     /// 为单个接口保存静态说明，避免记录写在路径里的原始查询值。
+    /// Record endpoint metadata and mask values embedded in its query.
     func scoped(to endpoint: CryoEndpoint) -> Self {
         var copy = self
         #if DEBUG
@@ -207,6 +209,7 @@ public struct CryoLogConfiguration: Sendable {
     }
 
     /// 不输出用户信息、片段和原始查询串。路径中的长标识及敏感字段值也会隐藏。
+    /// Strip credentials, fragments and queries. Mask long IDs and sensitive path values.
     func safeURL(_ url: URL?) -> String {
         guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "-" }
         parts.user = nil

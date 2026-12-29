@@ -32,8 +32,10 @@ public enum CryoTransferError: LocalizedError, Sendable {
 }
 
 /// 一次上传共享的表单构造。磁盘文件交给 Alamofire 流式编码。
+/// Build a single multipart form. Alamofire streams files from disk.
 enum MultipartUpload {
     /// 以单个 multipart 请求提交所有文件，自动生成匹配的 boundary。
+    /// Submit all files in one request with a matching boundary.
     static func start(_ endpoint: CryoEndpoint, config: CryoRequestConfiguration, policy: RequestPolicy,
                       files: [CryoUploadFile], query: CryoParameters? = nil, parameters: [String: String]) throws -> CryoResult {
         try validate(endpoint)
@@ -77,6 +79,7 @@ enum MultipartUpload {
     }
 
     /// 只接受有请求体的上传方法，表单编码由 SDK 负责。
+    /// Allow only upload methods with a body. The SDK encodes the form.
     static func validate(_ endpoint: CryoEndpoint) throws {
         guard [.post, .put, .patch].contains(endpoint.method), case .automatic = endpoint.encoding else {
             throw CryoTransferError.invalidConfiguration
@@ -84,6 +87,7 @@ enum MultipartUpload {
     }
 
     /// 禁止字段名或文件名注入额外表单头。
+    /// Reject field names and filenames that could inject form headers.
     private static func valid(_ value: String) -> Bool {
         !value.isEmpty && value.rangeOfCharacter(from: .newlines.union(CharacterSet(charactersIn: "\""))) == nil
     }
@@ -164,9 +168,11 @@ public extension CryoRequest {
 }
 
 /// 在 Alamofire 的串行队列上管理暂停，避免对尚未首次启动的 URLSessionTask 重复挂起。
+/// Serialize pause and resume on Alamofire’s queue to avoid suspending a new task twice.
 final class TransferControl: Sendable {
     private let request: Request
     /// 重试换任务时保留暂停意图。所有请求操作仍在 underlyingQueue 排序。
+    /// Keep a pending pause across retries and order operations on the underlying queue.
     private let paused = OSAllocatedUnfairLock(initialState: false)
 
     init(_ request: Request) {
@@ -178,6 +184,7 @@ final class TransferControl: Sendable {
     }
 
     /// 任务还未创建时只记录意图，已经启动则立即挂起。
+    /// Remember the pause until the task exists or suspend a running task immediately.
     func pause() {
         request.underlyingQueue.async { [self] in
             paused.withLock { $0 = true }
@@ -186,6 +193,7 @@ final class TransferControl: Sendable {
     }
 
     /// 清除尚未执行的暂停，已挂起时恢复一次。
+    /// Clear a pending pause or resume a suspended task once.
     func resume() {
         request.underlyingQueue.async { [self] in
             paused.withLock { $0 = false }

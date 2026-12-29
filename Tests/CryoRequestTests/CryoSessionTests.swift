@@ -4,7 +4,7 @@ import XCTest
 import os
 @testable import CryoRequest
 
-/// 失败开关和对应的读写共享一把锁，模拟可从多个任务访问的存储。
+/// 失败开关和对应的读写共享一把锁，模拟可从多个任务访问的存储。 Protect the simulated failure flag and each storage operation with one lock.
 private final class TestStore: CryoTokenStoring {
     private struct State: Sendable {
         var value: String?

@@ -2,7 +2,7 @@ import Foundation
 import Alamofire
 import SwiftyJSON
 
-// MARK: - 上传文件来源
+// MARK: - 上传文件来源 / Upload sources
 /// 上传文件来源（支持本地URL或内存二进制数据）
 /// The source of a multipart file.
 public enum CryoUploadFileSource: Sendable {
@@ -14,11 +14,11 @@ public enum CryoUploadFileSource: Sendable {
     case fileData(Data)
 }
 
-// MARK: - 上传文件项
+// MARK: - 上传文件项 / Upload file
 /// 上传任务中的单个文件描述，支持本地文件和内存数据。
 /// Describes one multipart file from disk or memory.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// let fileItem1 = CryoUploadFile(fileURL: someURL, name: "image")
 /// let fileItem2 = CryoUploadFile(data: imageData, name: "image", fileName: "photo.png", mimeType: "image/png")
@@ -68,7 +68,7 @@ public struct CryoUploadFile: Sendable {
     }
 }
 
-// MARK: - 上传状态
+// MARK: - 上传状态 / Upload state
 /// 上传任务状态枚举
 /// The state of one upload task.
 public enum CryoUploadState: String, Sendable {
@@ -92,7 +92,7 @@ public enum CryoUploadState: String, Sendable {
     case cancelled
 }
 
-// MARK: - 批量上传整体状态
+// MARK: - 批量上传整体状态 / Batch upload state
 /// 批量上传状态（用于整体进度与控制）
 /// Aggregate state of a upload batch.
 public enum CryoUploadBatchState: String, Sendable {
@@ -110,12 +110,13 @@ public enum CryoUploadBatchState: String, Sendable {
     case completed
 }
 
-// MARK: - 上传任务泛型结构体
+// MARK: - 上传任务泛型结构体 / Typed upload task
 /// 上传队列中一次独立提交的进度、状态和模型。
 /// A snapshot of one upload task.
 ///
 /// 通过管理器的 getTask(id:) 获取。客户端支持 Decodable 与 CryoJSONParseable，
 /// 独立初始化沿用 CryoJSONParseable。显式要求模型时无法解码将进入 failed。
+/// Read tasks with `getTask(id:)`. Client queues accept Decodable or CryoJSONParseable models. Standalone queues require the latter. Decoding errors fail the task.
 public struct CryoUploadTask<Model: Sendable>: Identifiable, Equatable, Sendable {
     /// 任务唯一ID
     /// The unique task identifier.
@@ -142,8 +143,10 @@ public struct CryoUploadTask<Model: Sendable>: Identifiable, Equatable, Sendable
     /// The latest transport, business or decoding failure.
     public internal(set) var failure: CryoFailure?
     /// 排队时的登录边界，重试和恢复不得改用新账号。
+    /// Capture the account at enqueue time and reject retries or resumes under a different login.
     var generation: UUID?
     /// 本次尝试的暂停状态，创建底层任务前也可以安全暂停。
+    /// Allow this attempt to pause even before the underlying task exists.
     var control: TransferControl?
     /// 判断两个任务是否同一任务（根据ID）
     /// Compares upload tasks by identifier.
@@ -155,17 +158,18 @@ public struct CryoUploadTask<Model: Sendable>: Identifiable, Equatable, Sendable
     public static func == (lhs: CryoUploadTask<Model>, rhs: CryoUploadTask<Model>) -> Bool { lhs.id == rhs.id }
 }
 
-// MARK: - 上传管理器（支持泛型模型，批量/单个任务管理）
+// MARK: - 上传管理器（支持泛型模型，批量/单个任务管理） / Individual and batch uploads
 /// 管理上传队列。一个任务可包含多个文件，支持暂停、恢复、取消和观察进度。
 /// Queues multipart submissions and supports pausing, resuming, cancelling and monitoring each task.
 ///
 /// 推荐通过客户端的 uploadManager 创建，复用登录会话和响应规则。客户端支持
 /// Decodable 或 CryoJSONParseable 模型，独立初始化要求 CryoJSONParseable。
 /// 模型都需要遵循 Sendable。解码失败时任务进入 failed，不会重新上传文件。
+/// Use the client’s upload manager to reuse sessions and response rules. Models must be Sendable and support Decodable or CryoJSONParseable. Standalone queues require CryoJSONParseable. Decoding errors fail the task.
 ///
-/// ### 独立队列示例
+/// ### 独立队列示例 / Standalone queue example
 /// ```swift
-/// // 服务返回 {"status":200,"data":{"url":"https://example.com/image.png"}}。
+/// // 服务返回 {"status":200,"data":{"url":"https://example.com/image.png"}}。 Sample server response.
 /// struct UploadModel: CryoJSONParseable, Sendable {
 ///     let url: String
 ///     init?(json: JSON) {
@@ -174,7 +178,7 @@ public struct CryoUploadTask<Model: Sendable>: Identifiable, Equatable, Sendable
 ///     }
 /// }
 ///
-/// // 配置成功码和提取字段即可，模型会收到 data 中的对象。
+/// // 配置成功码和提取字段即可，模型会收到 data 中的对象。 Set the success code and extract data for the model.
 /// let interceptor = CryoDefaultInterceptor(
 ///     responseConfig: .standard(codeKey: "status", successCodes: [200])
 /// )
@@ -188,7 +192,7 @@ public struct CryoUploadTask<Model: Sendable>: Identifiable, Equatable, Sendable
 /// ```
 /// - SeeAlso: ``CryoUploadFile``, ``CryoUploadTask``
 public actor CryoUploadManager<Model: Sendable> {
-    // MARK: - 基本属性
+    // MARK: - 基本属性 / Manager settings
     /// 队列唯一标识
     /// Identifies this upload queue.
     public let identifier: String
@@ -205,38 +209,54 @@ public actor CryoUploadManager<Model: Sendable> {
     /// Maximum simultaneous uploads.
     public var maxConcurrentUploads: Int = 0
 
-    // 任务存储
+    // 任务存储 Stored tasks
     internal var tasks: [UUID: CryoUploadTask<Model>] = [:]
     /// 客户端工厂使用的队列配置，独立初始化时为空。
+    /// Client queue settings, absent for standalone managers.
     private let queue: QueueConfiguration?
     /// 客户端上传端点。
+    /// Client upload endpoint.
     private let endpoint: CryoEndpoint?
     /// 显式选择的严格解码方式。
+    /// Selected strict model decoder.
     private let decode: @Sendable (Data) throws -> Model
     private let session: Session
     private let logging: CryoLogConfiguration
     /// 暂停只释放名额，取消或完成才移除请求批次。
+    /// Pausing frees a slot. Only cancellation or completion ends an attempt.
     private var running = Set<UUID>()
     private var attempts: [UUID: UUID] = [:]
-    internal var pendingQueue: [UUID] = []
-    internal var lastBatchState: CryoUploadBatchState = .idle
+    /// 等待可用并发名额的任务，暂停和取消时按 ID 移除。
+    /// Tasks awaiting a slot, removed by ID on pause or cancellation.
+    private var pendingQueue = PendingTransfers()
+    /// 立即失败的任务由当前循环继续调度，避免连续无效文件递归启动下一项。
+    /// Drain synchronous failures in the same loop to avoid recursive scheduling.
+    private var scheduling = false
 
     /// 业务拦截器（必须继承 CryoDefaultInterceptor）
+    /// Business interceptor based on CryoDefaultInterceptor.
     internal var interceptor: CryoDefaultInterceptor
     /// Token 管理
+    /// Token management
     internal var tokenManager: CryoTokenManaging
-    // MARK: - 链式闭包事件属性
+    // MARK: - 链式闭包事件属性 / Callback storage
     /// 单任务状态更新回调（每当某个上传任务变化时触发）
+    /// Status changes for one upload.
     private var _onUploadDidUpdate: (@MainActor @Sendable (CryoUploadTask<Model>) -> Void)?
     /// 批量总体进度或批量状态更新回调（如所有任务进度、整体状态变化时触发）
+    /// Overall progress and state changes.
     private var _onProgressUpdate: (@MainActor @Sendable (Double, CryoUploadBatchState) -> Void)?
     /// 所有任务列表变化回调（任务有增删或状态变更时触发，含全部状态）
+    /// Snapshots of all tasks after additions, removals or state changes.
     private var _onTasksUpdate: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     /// 未完成任务列表变化回调（上传中、等待、暂停、失败等非完成状态变化时触发）
+    /// Snapshots of unfinished tasks, including failures.
     private var _onActiveTasksUpdate: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     /// 已完成任务列表变化回调（完成任务变化时触发）
+    /// Completed upload snapshots.
     private var _onCompletedTasksUpdate: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     /// 失败任务列表变化回调（任务失败相关变化时触发）
+    /// Failed upload snapshots.
     private var _onFailureTasksUpdated: (@MainActor @Sendable ([CryoUploadTask<Model>]) -> Void)?
     
     
@@ -254,7 +274,7 @@ public actor CryoUploadManager<Model: Sendable> {
     ///   - logging: 调试日志配置，DEBUG 默认详细输出，Release 不输出。 Logging configuration for this operation.
     ///   - tokenManager: Token管理器，默认使用 CryoDefaultTokenManager。 Credential source used to access tokens.
     ///
-    /// - Note: 必须正确配置 interceptor 和 Model 泛型。
+    /// - Note: 必须正确配置 interceptor 和 Model 泛型。 Configure both the interceptor and the model type.
     public init(
         identifier: String = UUID().uuidString,
         uploadURL: URL,
@@ -281,6 +301,7 @@ public actor CryoUploadManager<Model: Sendable> {
     }
 
     /// 使用客户端的会话和接口配置，每次开始上传都创建独立认证上下文。
+    /// Reuse the client session and endpoint settings with a new authentication context for each attempt.
     init(identifier: String, queue: QueueConfiguration, endpoint: CryoEndpoint, url: URL,
          limit: Int, decode: @escaping @Sendable (Data) throws -> Model) {
         self.queue = queue
@@ -297,7 +318,7 @@ public actor CryoUploadManager<Model: Sendable> {
         tokenManager = queue.config.tokenManager
     }
 
-    // MARK: - 链式闭包事件注册
+    // MARK: - 链式闭包事件注册 / Callback registration
     /// 注册单任务更新事件
     /// Observes individual upload changes.
     ///
@@ -362,14 +383,14 @@ public actor CryoUploadManager<Model: Sendable> {
         return self
     }
 
-    // MARK: - 任务注册与启动
+    // MARK: - 任务注册与启动 / Task registration and startup
     /// 添加上传任务（只需文件，API和参数全局统一）
     /// Enqueues files as one task using the shared URL and form fields.
     ///
     /// - Parameter files: 上传文件项数组。 Files submitted in a single multipart form.
     /// - Returns: 新建任务ID。 The new task identifier.
     ///
-    /// ### 使用示例
+    /// ### 使用示例 / Example
     /// ```swift
     /// let taskID = await uploadManager.addTask(files: [fileItem])
     /// ```
@@ -396,6 +417,7 @@ public actor CryoUploadManager<Model: Sendable> {
     /// - Parameter id: 任务ID。 Task identifier.
     public func startTask(id: UUID) {
         guard var task = tasks[id], [.idle, .paused, .cancelled, .failed].contains(task.state) else { return }
+        let previous = task.state
         if task.state == .failed || task.state == .cancelled {
             task.progress = 0
             task.failure = nil
@@ -405,7 +427,7 @@ public actor CryoUploadManager<Model: Sendable> {
         if running.count < maxConcurrentUploads {
             task.state = .uploading
             tasks[id] = task
-            pendingQueue.removeAll { $0 == id }
+            pendingQueue.remove(id)
             running.insert(id)
             if task.generation != queue?.scope?.id {
                 releaseTask(id)
@@ -417,6 +439,14 @@ public actor CryoUploadManager<Model: Sendable> {
                 notifyTaskListUpdate()
                 notifyProgressAndBatchState()
                 return
+            }
+            // 同步校验失败已由 finish 发送失败快照，不能再补发上传中。 Synchronous validation failures already report their final state. Skip the start notification.
+            defer {
+                if let started = tasks[id], started.state == .uploading {
+                    notifySingleTaskUpdate(task: started)
+                    notifyTaskListUpdate()
+                    notifyProgressAndBatchState()
+                }
             }
             if let control = task.control, attempts[id] != nil {
                 control.resume()
@@ -469,7 +499,7 @@ public actor CryoUploadManager<Model: Sendable> {
                         if let int = value as? Int {
                             multipart.append("\(int)".data(using: .utf8)!, withName: key)
                         }
-                        // 其它类型可扩展
+                        // 其它类型可扩展 Other field types require explicit handling.
                     }
                 },
                 to: uploadURL,
@@ -482,15 +512,18 @@ public actor CryoUploadManager<Model: Sendable> {
                                     interceptor: interceptor, authenticationContext: authenticationContext)
             observe(result, task: task, attempt: attempt)
         } else {
-            if !pendingQueue.contains(id) {
-                pendingQueue.append(id)
-            }
+            pendingQueue.append(id)
             task.state = .idle
             tasks[id] = task
+            if previous != .idle {
+                notifySingleTaskUpdate(task: task)
+                notifyTaskListUpdate()
+                notifyProgressAndBatchState()
+            }
         }
     }
     
-    // MARK: - 单任务控制（暂停、恢复、取消、删除）
+    // MARK: - 单任务控制（暂停、恢复、取消、删除） / Individual task controls
     
     /// 暂停任务
     /// Pauses one upload.
@@ -498,7 +531,7 @@ public actor CryoUploadManager<Model: Sendable> {
     /// - Parameter id: 任务ID。 Task identifier.
     public func pauseTask(id: UUID) {
         if var task = tasks[id], task.state == .uploading || pendingQueue.contains(id) {
-            pendingQueue.removeAll { $0 == id }
+            pendingQueue.remove(id)
             task.control?.pause()
             running.remove(id)
             task.state = .paused
@@ -515,13 +548,10 @@ public actor CryoUploadManager<Model: Sendable> {
     /// - Parameter id: 任务ID。 Task identifier.
     public func resumeTask(id: UUID) {
         startTask(id: id)
-        notifyTaskListUpdate()
-        notifyProgressAndBatchState()
-        if let task = tasks[id] { notifySingleTaskUpdate(task: task) }
     }
 
     private func releaseTask(_ id: UUID) {
-        pendingQueue.removeAll { $0 == id }
+        pendingQueue.remove(id)
         attempts[id] = nil
         tasks[id]?.response?.cancel()
         if running.remove(id) != nil { Task { self.checkAndStartNext() } }
@@ -530,9 +560,8 @@ public actor CryoUploadManager<Model: Sendable> {
     /// 取消任务(可恢复)
     /// Cancels an upload and keeps it available for restart.
     ///
-    /// 取消的任务不会出现在未完成任务组中
-    /// 可通过`cancelledTasks`方法获取已取消的任务组
-    /// 通过`resumeTask`、`batchResume`将已取消任务重新加入队列并开始任务
+    /// 已取消任务单独列在 `cancelledTasks` 中，可用 `resumeTask` 或 `batchResume` 重新排队。
+    /// Find cancelled tasks in `cancelledTasks` and requeue them with `resumeTask` or `batchResume`.
     /// - Parameter id: 任务ID。 Task identifier.
     public func cancelTask(id: UUID) {
         if var task = tasks[id], [.uploading, .paused, .idle, .failed].contains(task.state) {
@@ -559,7 +588,7 @@ public actor CryoUploadManager<Model: Sendable> {
         notifyProgressAndBatchState()
     }
     
-    // MARK: - 批量任务控制
+    // MARK: - 批量任务控制 / Batch task controls
     
     /// 批量暂停
     /// Pauses selected uploads.
@@ -594,9 +623,8 @@ public actor CryoUploadManager<Model: Sendable> {
     /// 取消全部任务(可恢复)
     /// Cancels all uploads and keeps them available for restart.
     ///
-    /// 取消的任务不会出现在未完成任务组中
-    /// 可通过`cancelledTasks`方法获取已取消的任务组
-    /// 通过`resumeTask`、`batchResume`将已取消任务重新加入队列并开始任务
+    /// 已取消任务单独列在 `cancelledTasks` 中，可用 `resumeTask` 或 `batchResume` 重新排队。
+    /// Find cancelled tasks in `cancelledTasks` and requeue them with `resumeTask` or `batchResume`.
     public func cancelAllTasks() {
         let ids = allTaskIDs()
         for id in ids { cancelTask(id: id) }
@@ -632,9 +660,8 @@ public actor CryoUploadManager<Model: Sendable> {
     /// 取消所有已失败任务(可恢复)
     /// Marks failed tasks as cancelled so they can be restarted.
     ///
-    /// 取消的任务不会出现在未完成任务组中
-    /// 可通过`cancelledTasks`方法获取已取消的任务组
-    /// 通过`resumeTask`、`batchResume`将已取消任务重新加入队列并开始任务
+    /// 已取消任务单独列在 `cancelledTasks` 中，可用 `resumeTask` 或 `batchResume` 重新排队。
+    /// Find cancelled tasks in `cancelledTasks` and requeue them with `resumeTask` or `batchResume`.
     public func cancelAllFailedTasks() {
         let ids = failedTasks().map { $0.id }
         for id in ids { cancelTask(id: id) }
@@ -650,7 +677,7 @@ public actor CryoUploadManager<Model: Sendable> {
         notifyProgressAndBatchState()
     }
     
-    // MARK: - 上传进度与完成回调
+    // MARK: - 上传进度与完成回调 / Upload progress and completion
     private func onProgress(id: UUID, attempt: UUID, progress: Double) async {
         guard attempts[id] == attempt, running.contains(id), var task = tasks[id] else { return }
         task.progress = progress
@@ -660,6 +687,7 @@ public actor CryoUploadManager<Model: Sendable> {
         notifySingleTaskUpdate(task: task)
     }
     /// 新旧队列均复用普通响应管线。模型解码失败不重新提交文件。
+    /// Both queue styles use ordinary response handling. A decoding failure never resubmits a file.
     private func observe(_ result: CryoResult, task: CryoUploadTask<Model>, attempt: UUID) {
         var current = task
         let id = task.id
@@ -679,12 +707,13 @@ public actor CryoUploadManager<Model: Sendable> {
     }
 
     /// 只交付仍属于当前尝试的结果，释放并发名额后推进队列。
+    /// Deliver only the current attempt, free its slot and advance the queue.
     private func finish(_ id: UUID, _ attempt: UUID, _ result: Result<Model, CryoFailure>) {
         guard attempts[id] == attempt, var task = tasks[id] else { return }
         attempts[id] = nil
         task.control = nil
         running.remove(id)
-        pendingQueue.removeAll { $0 == id }
+        pendingQueue.remove(id)
         switch result {
         case .success(let model):
             task.progress = 1
@@ -701,10 +730,12 @@ public actor CryoUploadManager<Model: Sendable> {
         checkAndStartNext()
     }
 
-    // MARK: - 调度与并发控制
+    // MARK: - 调度与并发控制 / Concurrency and scheduling
     private func checkAndStartNext() {
-        while running.count < maxConcurrentUploads, !pendingQueue.isEmpty {
-            let nextId = pendingQueue.removeFirst()
+        guard !scheduling else { return }
+        scheduling = true
+        defer { scheduling = false }
+        while running.count < maxConcurrentUploads, let nextId = pendingQueue.popFirst() {
             if let task = tasks[nextId], task.state == .idle {
                 startTask(id: nextId)
             }
@@ -712,64 +743,63 @@ public actor CryoUploadManager<Model: Sendable> {
         notifyProgressAndBatchState()
     }
 
-    // MARK: - 事件推送
+    // MARK: - 事件推送 / Event delivery
     /// 通知单个任务变化
+    /// Notify observers of one task.
     private func notifySingleTaskUpdate(task: CryoUploadTask<Model>) {
         if let handler = _onUploadDidUpdate {
             DispatchQueue.main.async { handler(task) }
         }
     }
     /// 按管理器生成快照的顺序交给主队列，避免旧进度覆盖新状态。
+    /// Dispatch ordered snapshots on the main queue and build only the lists observers requested.
+    /// 只为已注册的观察者创建快照，避免每次进度变化都复制全部任务。
     private func notifyTaskListUpdate() {
-        let all = allTasks()
-        let active = activeTasks()
-        let completed = completedTasks()
-        let failed = failedTasks()
         if let handler = _onTasksUpdate {
+            let all = allTasks()
             DispatchQueue.main.async { handler(all) }
         }
         if let handler = _onActiveTasksUpdate {
+            let active = activeTasks()
             DispatchQueue.main.async { handler(active) }
         }
         if let handler = _onCompletedTasksUpdate {
+            let completed = completedTasks()
             DispatchQueue.main.async { handler(completed) }
         }
         if let handler = _onFailureTasksUpdated {
+            let failed = failedTasks()
             DispatchQueue.main.async { handler(failed) }
         }
     }
-    /// 通知总体进度和批量状态
+
+    /// 一次遍历计算进度和批次状态。取消项不计入总数，失败项仍占进度分母。
+    /// Compute progress and state in one pass. Count failed tasks and exclude cancelled ones.
     private func notifyProgressAndBatchState() {
-        let progress = calcOverallProgress()
-        let batch = calcBatchState()
-        if let handler = _onProgressUpdate {
-            DispatchQueue.main.async { handler(progress, batch) }
+        guard let handler = _onProgressUpdate else { return }
+        var count = 0, completed = 0
+        var sum = 0.0
+        var uploading = false, paused = false
+        for task in tasks.values where task.state != .cancelled {
+            count += 1
+            sum += min(task.progress, 1)
+            switch task.state {
+            case .completed: completed += 1
+            case .uploading: uploading = true
+            case .paused: paused = true
+            default: break
+            }
         }
-    }
-    
-    // MARK: - 进度与批量状态计算
-    private func calcOverallProgress() -> Double {
-        let validTasks = tasks.values.filter { $0.state != .cancelled }
-        guard !validTasks.isEmpty else { return 1.0 }
-        let sum = validTasks.map { min($0.progress, 1.0) }.reduce(0, +)
-        return sum / Double(validTasks.count)
-    }
-    private func calcBatchState() -> CryoUploadBatchState {
-        let validTasks = tasks.values.filter { $0.state != .cancelled }
-        if validTasks.isEmpty { return .idle }
-        let completedCount = validTasks.filter { $0.state == .completed }.count
-        let pausedCount = validTasks.filter { $0.state == .paused }.count
-        let uploadingCount = validTasks.filter { $0.state == .uploading }.count
-        let idleCount = validTasks.filter { $0.state == .idle }.count
-        if completedCount == validTasks.count { return .completed }
-        if pausedCount == validTasks.count { return .paused }
-        if uploadingCount > 0 { return .uploading }
-        if idleCount > 0 && uploadingCount == 0 && pausedCount == 0 { return .idle }
-        if pausedCount > 0 && uploadingCount == 0 { return .paused }
-        return .idle
+        let progress = count == 0 ? 1.0 : sum / Double(count)
+        let batch: CryoUploadBatchState
+        if count > 0 && completed == count { batch = .completed }
+        else if uploading { batch = .uploading }
+        else if paused { batch = .paused }
+        else { batch = .idle }
+        DispatchQueue.main.async { handler(progress, batch) }
     }
 
-    // MARK: - 查询接口
+    // MARK: - 查询接口 / Task queries
     /// 获取所有任务
     /// Lists all upload tasks.
     ///

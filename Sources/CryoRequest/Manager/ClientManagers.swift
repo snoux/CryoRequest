@@ -4,31 +4,43 @@ import Foundation
 import SwiftyJSON
 
 /// 每个客户端独立持有管理器。只比较可验证的配置，闭包规则以端点副本身份辨认。
+/// Each client owns its managers. Compare concrete settings and use endpoint identity for closures.
 final class ClientManagers: Sendable {
     /// 保护首次并发创建和配置比对。
+    /// Serialize initial creation and configuration checks.
     private let entries = OSAllocatedUnfairLock(initialState: [String: (Signature, any Actor)]())
 
     /// 影响任务执行的不可变配置。模型类型通过管理器泛型检查。
+    /// Immutable settings that affect execution. The manager’s generic parameter checks the model type.
     struct Signature: Equatable {
         /// 创建时的并发上限。
+        /// Initial concurrency limit.
         let limit: Int
         /// 目标地址，下载按任务选择时为空。
+        /// Upload URL, or nil for downloads with per-task destinations.
         var address: String?
         /// 上传方法。
+        /// HTTP method for uploads.
         var method: String?
         /// 接口超时。
+        /// Timeout for this endpoint.
         var timeout: TimeInterval?
         /// 是否携带凭证。
+        /// Whether credentials are permitted.
         var authenticated: Bool?
         /// 账号存储的对象标识，不保存令牌。
+        /// Identity of the account store, without the token.
         var session: ObjectIdentifier?
         /// 自定义响应规则或预处理器的配置身份。
+        /// Identity of custom parsing or adaptation rules.
         var custom: UUID?
         /// 接口错误通知配置。
+        /// Endpoint failure notification policy.
         var handler: UUID?
     }
 
     /// 相同客户端及兼容配置复用原队列，否则明确拒绝。
+    /// Reuse a compatible queue for this client or report a conflict.
     func resolve<M: Actor>(_ key: String, signature: Signature, create: @Sendable () -> M) throws -> M {
         try entries.withLock { entries in
             if let (existing, manager) = entries[key] {
@@ -43,13 +55,17 @@ final class ClientManagers: Sendable {
 }
 
 /// 客户端队列共用的配置。每个任务入队时单独记录当时的账号。
+/// Shared queue configuration. Each task captures its own account when enqueued.
 struct QueueConfiguration: Sendable {
     /// 与普通请求相同的客户端配置。
+    /// The same client settings used for ordinary requests.
     let config: CryoRequestConfiguration
     /// 需要认证时用于校验账号变化，匿名队列为空。
+    /// Tracks account changes for authenticated queues. Anonymous queues omit it.
     let scope: FlightScope?
 
     /// 对未知自定义凭证存储拒绝排队，简单上传下载仍可使用。
+    /// Unknown credential stores cannot queue authenticated tasks. Direct transfers remain available.
     init(_ config: CryoRequestConfiguration, endpoint: CryoEndpoint) throws {
         let policy = RequestPolicy(endpoint, config: config, headers: [])
         guard !policy.sendsToken || policy.scope != nil else { throw CryoTransferError.unknownAccount }
@@ -124,6 +140,7 @@ public extension CryoRequest {
     }
 
     /// 检查接口和模型后原子登记队列，不依赖全局管理器池。
+    /// Validate the endpoint and model, then register atomically within the client.
     private func makeUploads<T: Sendable>(_ endpoint: CryoEndpoint, _ identifier: String, _ count: Int,
                                 decode: @escaping @Sendable (Data) throws -> T) throws -> CryoUploadManager<T> {
         try MultipartUpload.validate(endpoint)
@@ -139,5 +156,46 @@ public extension CryoRequest {
             CryoUploadManager(identifier: identifier, queue: queue, endpoint: endpoint, url: url,
                               limit: signature.limit, decode: decode)
         }
+    }
+}
+
+/// 上传和下载各自持有的先进先出队列。按任务 ID 定位相邻节点，取消或出队无需移动其余任务。
+/// A FIFO queue per manager. Index neighbors by task ID to remove any item without shifting the rest.
+struct PendingTransfers {
+    /// 等待最久和最近入队的任务。
+    /// Oldest and newest pending tasks.
+    private var first: UUID?
+    private var last: UUID?
+    /// 同一 ID 只登记一次，由所属管理器的 actor 串行修改。
+    /// The owning actor serializes changes to one entry per ID.
+    private var links: [UUID: (previous: UUID?, next: UUID?)] = [:]
+
+    /// 判断任务是否正在等待并发名额。
+    /// Whether the task is waiting for a slot.
+    func contains(_ id: UUID) -> Bool { links[id] != nil }
+
+    /// 重复启动不改变排队顺序。
+    /// Repeated starts preserve the original position.
+    mutating func append(_ id: UUID) {
+        guard !contains(id) else { return }
+        links[id] = (last, nil)
+        if let last { links[last]?.next = id } else { first = id }
+        last = id
+    }
+
+    /// 暂停或取消后，恢复时重新排到队尾。
+    /// A paused or cancelled task rejoins at the back.
+    mutating func remove(_ id: UUID) {
+        guard let (previous, next) = links.removeValue(forKey: id) else { return }
+        if let previous { links[previous]?.next = next } else { first = next }
+        if let next { links[next]?.previous = previous } else { last = previous }
+    }
+
+    /// 领取下一项，空队列返回 nil。
+    /// Take the next task or return nil when empty.
+    mutating func popFirst() -> UUID? {
+        guard let first else { return nil }
+        remove(first)
+        return first
     }
 }

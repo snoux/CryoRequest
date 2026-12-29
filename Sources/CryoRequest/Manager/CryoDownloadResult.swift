@@ -6,26 +6,36 @@ import Foundation
 /// Controls one download and its file delivery. Pausing is limited to the current process.
 public final class CryoDownloadResult: Sendable {
     /// 一次落盘的最终结果，重复读取不会再次移动文件。
+    /// The final file result. Repeated reads never move the file again.
     typealias Outcome = Result<URL, CryoFailure>
     /// 保留客户端会话直到完成。
+    /// Retain the client session until completion.
     private let session: Session
     /// 实际下载任务。配置错误时不会创建。
+    /// Underlying download, absent for invalid configurations.
     let request: DownloadRequest?
     /// 与批量管理器共用同一个暂停状态。
+    /// Pause state shared with the batch manager.
     let control: TransferControl?
     /// 等待文件落盘的主执行器回调。
+    /// Main actor callback awaiting the saved file.
     private typealias Callback = @MainActor @Sendable (Outcome) -> Void
     /// 同时维护落盘结果与仍在等待它的订阅。
+    /// Track both the saved result and outstanding subscribers.
     private struct State: Sendable {
         /// 确认结果后供后续订阅直接读取。
+        /// Replay the result to future subscribers.
         var result: Outcome?
         /// 每个订阅单独登记，允许异步读取独立取消。
+        /// Register readers separately so each can cancel independently.
         var waiting: [UUID: Callback] = [:]
     }
     /// 保护取消、落盘和订阅登记，不在锁内执行用户代码。
+    /// Serialize cancellation, file placement and registration. Call user code outside the lock.
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     /// 生成同目录唯一中间文件，校验通过后才移动到最终位置。
+    /// Use a unique staging file in the target directory until validation succeeds.
     init(_ endpoint: CryoEndpoint, config: CryoRequestConfiguration, parameters: CryoParameters?,
          headers: [HTTPHeader], fileName: String?, destination: URL?, validateJSON: Bool,
          expectedGeneration: UUID? = nil) {
@@ -49,12 +59,12 @@ public final class CryoDownloadResult: Sendable {
             let target = try Self.target(input.url, fileName: fileName, destination: destination)
             let stage = target.deletingLastPathComponent().appendingPathComponent(".cryo-" + UUID().uuidString)
             let task = session.download(input, interceptor: policy.makeAdapter(), to: { _, _ in
-                // 重试仅可替换本次尝试自己的临时文件。
+                // 重试仅可替换本次尝试自己的临时文件。 A retry may replace only its own staging file.
                 (stage, [.createIntermediateDirectories, .removePreviousFile])
             }).redirect(using: OriginRedirect(upstream: session.redirectHandler)).validate(statusCode: 200..<300)
             request = task
             control = TransferControl(task)
-            // 注册响应前先进入 resumed，避免 Alamofire 延迟的自动启动覆盖调用方立即暂停。
+            // 注册响应前先进入 resumed，避免 Alamofire 延迟的自动启动覆盖调用方立即暂停。 Resume before registering the response so automatic startup cannot override an immediate pause.
             task.resume()
             task.responseURL(queue: .global(qos: .utility)) { response in
                 defer { try? FileManager.default.removeItem(at: stage) }
@@ -70,6 +80,7 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 校验本地文件名，拒绝目录穿越或同时指定两种目标。
+    /// Validate the local name and reject traversal or conflicting destinations.
     private static func target(_ url: URL?, fileName: String?, destination: URL?) throws -> URL {
         if let destination {
             guard destination.isFileURL, !destination.hasDirectoryPath, fileName == nil else {
@@ -87,6 +98,7 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 普通文件不进内存。错误正文和显式约定的 JSON 消息最多读取 64 KiB。
+    /// Stream files to disk and limit error or configured JSON bodies to 64 KiB.
     private static func validate(_ response: AFDownloadResponse<URL>, stage: URL,
                                  policy: RequestPolicy, validateJSON: Bool) -> Outcome {
         if response.error?.isExplicitlyCancelledError == true { return .failure(RequestHandle.cancelled) }
@@ -116,6 +128,7 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 同目录移动与取消互斥。目标已存在时 FileManager 会拒绝移动，保留原文件。
+    /// Serialize the move with cancellation. Preserve any existing destination.
     private func complete(_ validated: Outcome, target: URL?, policy: RequestPolicy,
                           logging: CryoLogConfiguration, started: TimeInterval) {
         let completion = state.withLock { state -> (Outcome, [UUID: Callback])? in
@@ -171,6 +184,7 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 移除等待者与判断最后一位在同一临界区完成，避免误取消新订阅。
+    /// Remove the waiter and check for remaining subscribers atomically.
     private func cancel(removing id: UUID?) {
         let callbacks = state.withLock { state -> [UUID: Callback]? in
             guard state.result == nil else { return nil }
@@ -222,6 +236,7 @@ public final class CryoDownloadResult: Sendable {
     }
 
     /// 已完成时异步回放文件地址，其余读取等落盘后统一交付。
+    /// Replay the saved URL asynchronously or wait until the file is ready.
     private func observe(_ id: UUID, callback: @escaping Callback) {
         let outcome = state.withLock { state -> Outcome? in
             if state.result == nil { state.waiting[id] = callback }

@@ -2,12 +2,12 @@ import Foundation
 import Alamofire
 import SwiftyJSON
 
-// MARK: - 默认响应结构配置
+// MARK: - 默认响应结构配置 / Default response rules
 
 /// 可继承的默认响应规则。基类不保存解析状态，各次调用只处理当前响应。
 /// A subclassable, stateless response policy. Subclasses must synchronize mutable state.
 ///
-/// - Important: 多个响应可能同时解析。优先用 CryoResponseConfiguration 配置闭包，子类需同步自己的可变状态。
+/// - Important: 多个响应可能同时解析。优先用 CryoResponseConfiguration 配置闭包，子类需同步自己的可变状态。 Responses can be parsed concurrently. Prefer CryoResponseConfiguration closures and synchronize mutable subclass state.
 open class CryoDefaultResponseConfiguration: CryoResponseConfigurable, @unchecked Sendable {
     /// 使用默认响应规则初始化。
     /// Creates a response policy with default behavior.
@@ -64,14 +64,15 @@ open class CryoDefaultResponseConfiguration: CryoResponseConfigurable, @unchecke
     }
 }
 
-// MARK: - 便捷配置结构体
+// MARK: - 便捷配置结构体 / Closure-based response configuration
 
 /// `CryoResponseConfiguration` 响应结构配置结构体，支持闭包式快速配置，无需创建类。
 /// A response policy defined by independent validation and extraction closures.
 ///
 /// 通过闭包方式自定义数据提取和成功判断逻辑，简化配置过程。
+/// Use closures to extract data and check success.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// let responseConfig = CryoResponseConfiguration(
 ///     extractData: { json, originalData in
@@ -94,12 +95,16 @@ public struct CryoResponseConfiguration: CryoResponseConfigurable, Sendable {
     }
 
     /// 自定义数据提取闭包
+    /// Extract the business data.
     private let extractDataHandler: @Sendable (JSON, Data) -> Result<Data, Error>
     /// 自定义成功判断闭包
+    /// Determine business success.
     private let isSuccessHandler: @Sendable (JSON) -> Bool
     /// 自定义业务失败原因提取闭包
+    /// Extract the business error message.
     private let extractFailureReasonHandler: @Sendable (JSON, Data) -> String?
     /// 自定义业务错误码提取闭包
+    /// Read the business error code.
     private let extractBusinessCodeHandler: @Sendable (JSON, Data) -> Int?
     
     /// 配置可并发执行的后台响应规则。请在最终成功或失败回调中更新界面。
@@ -173,13 +178,13 @@ public struct CryoResponseConfiguration: CryoResponseConfigurable, Sendable {
     }
 }
 
-// MARK: - 可继承、线程安全的默认实现
+// MARK: - 可继承、线程安全的默认实现 / Subclassable token storage
 
 /// 默认 Token 管理器，线程安全，支持手动和自动刷新。
 /// A thread-safe token manager with overridable refresh behavior. Subclasses must synchronize mutable state.
 ///
 /// TokenStorageActor 串行管理凭证，账号版本由独立的锁保护。
-/// - Important: 需要自定义刷新时可直接使用 CryoSession 的刷新闭包。子类新增的存储也需要并发保护。
+/// - Important: 需要自定义刷新时可直接使用 CryoSession 的刷新闭包。子类新增的存储也需要并发保护。 Use the CryoSession refresh closure for custom refresh logic. Protect any extra subclass state against concurrent access.
 open class CryoDefaultTokenManager: CryoTokenManaging, @unchecked Sendable {
     var flightScope: FlightScope { storage.flightScope }
     private let storage: TokenStorageActor
@@ -223,13 +228,13 @@ open class CryoDefaultTokenManager: CryoTokenManaging, @unchecked Sendable {
     }
 }
 
-// MARK: - 默认拦截器(允许继承)
+// MARK: - 默认拦截器(允许继承) / Default interceptor
 
 /// 默认实现，支持 token 注入、业务异常处理、结构化错误输出，支持响应结构配置定制。
 /// Adds credentials, validates responses and reports structured failures. Subclasses must synchronize mutable state.
 ///
 /// 可用于自定义拦截链路、业务状态码识别、自动注入 token、错误封装等。
-/// - Important: 基类的配置、会话和失败回调均为不可变的 Sendable 引用或值。
+/// - Important: 基类的配置、会话和失败回调均为不可变的 Sendable 引用或值。 The base configuration, session and failure handler are immutable Sendable values or references.
 ///   同一拦截器可能处理多个请求，子类应使用局部变量保存单次请求信息。
 open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfigProvider, CryoFailureHandling, CryoAuthenticationSessionProviding, @unchecked Sendable {
 
@@ -244,6 +249,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     public let authenticationSession: CryoAuthenticationSessionManaging?
 
     /// 便捷初始化时配置的全局失败处理闭包。
+    /// Shared failure handler provided at initialization.
     let failureHandler: (@Sendable (CryoFailure, URLRequest?) -> Void)?
 
     /// 初始化，支持自定义响应结构
@@ -312,13 +318,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
             return urlRequest
         }
         var modifiedRequest = urlRequest
-        let authValue = "Bearer \(token)"
-        if var headers = modifiedRequest.allHTTPHeaderFields {
-            headers["Authorization"] = authValue
-            modifiedRequest.allHTTPHeaderFields = headers
-        } else {
-            modifiedRequest.setValue(authValue, forHTTPHeaderField: "Authorization")
-        }
+        modifiedRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return modifiedRequest
     }
 
@@ -333,29 +333,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     /// - Parameter response: 待校验的响应。 Response to validate.
     /// - Returns: 业务数据或错误。 Extracted business bytes or a failure.
     open func interceptResponse(_ response: AFDataResponse<Data?>) -> Result<Data, Error> {
-        if let httpResponse = response.response,
-           let httpError = handleHTTPStatusCode(
-               httpResponse.statusCode,
-               data: response.data,
-               underlyingError: response.error
-           ) {
-            return .failure(httpError)
-        }
-        if let error = response.error {
-            return .failure(handleAFError(error))
-        }
-        guard let httpResponse = response.response else {
-            return .failure(makeError(domain: "NetworkError", code: -1, message: "无效的服务器响应"))
-        }
-        if (responseConfig as? CryoResponseConfiguration)?.isRaw == true { return .success(response.data ?? Data()) }
-        guard let data = response.data else {
-            return .failure(makeError(
-                domain: "DataError",
-                code: httpResponse.statusCode,
-                message: "响应数据为空"
-            ))
-        }
-        return processSpecificResponseData(data: data, response: httpResponse)
+        validate(response, complete: false)
     }
 
     /// 响应拦截，返回完整响应体
@@ -365,6 +343,12 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     /// - Parameter response: 待校验的响应。 Response to validate.
     /// - Returns: 完整响应体或错误。 The entire response body or a failure.
     open func interceptResponseWithCompleteData(_ response: AFDataResponse<Data?>) -> Result<Data, Error> {
+        validate(response, complete: true)
+    }
+
+    /// 两种读取方式按相同顺序检查 HTTP、网络和业务结果，仅成功时决定是否提取业务数据。
+    /// Check HTTP, transport and business results in the same order. Select the payload only after success.
+    private func validate(_ response: AFDataResponse<Data?>, complete: Bool) -> Result<Data, Error> {
         if let httpResponse = response.response,
            let httpError = handleHTTPStatusCode(
                httpResponse.statusCode,
@@ -387,7 +371,15 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
                 message: "响应数据为空"
             ))
         }
-        return processCompleteResponseData(data: data, response: httpResponse)
+        do {
+            let json = try JSON(data: data)
+            guard isResponseSuccess(json: json) else {
+                return handleCustomError(jsonData: data, httpResponse: httpResponse, isCompleteResponse: complete)
+            }
+            return complete ? .success(data) : extractSuccessData(from: json, data: data)
+        } catch {
+            return .failure(handleJSONError(error, statusCode: httpResponse.statusCode, originalData: data))
+        }
     }
 
     /// 判断响应是否成功，可重写
@@ -408,15 +400,15 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     ///   - data: 响应数据。 Input bytes.
     /// - Returns: 提取的数据或错误。 Extracted business bytes or a failure.
     open func extractSuccessData(from json: JSON, data: Data) -> Result<Data, Error> {
-        // 直接调用协议方法，支持所有实现 CryoResponseConfigurable 的类型
-        // 如果用户重写了 extractData，会自动调用重写的方法
+        // 直接调用协议方法，支持所有实现 CryoResponseConfigurable 的类型 Dispatch through the protocol to support all response configurations.
+        // 如果用户重写了 extractData，会自动调用重写的方法 Honor the caller’s data extraction override.
         return responseConfig.extractData(from: json, originalData: data)
     }
 
     /// 处理自定义业务错误，可重写
     /// Override to handle a custom business failure.
     ///
-    /// - Note: 失败原因默认来自 `responseConfig.extractFailureReason`，获取不到时使用兜底文案。
+    /// - Note: 失败原因默认来自 `responseConfig.extractFailureReason`，获取不到时使用兜底文案。 Uses responseConfig.extractFailureReason when available and falls back to a default message.
     /// - Parameters:
     ///   - jsonData: 响应数据。 Response payload.
     ///   - httpResponse: HTTP 响应。 HTTP response metadata.
@@ -440,6 +432,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     /// 业务解析系列的 HTTP、业务、网络和数据解析错误都会经过本方法。业务方可通过
     /// 继承 ``CryoDefaultInterceptor`` 并重写本方法，统一处理登录失效、公共提示、
     /// 错误日志或监控上报。执行后仍会继续调用当前请求的可选局部失败回调。
+    /// Override this method to handle HTTP, business, network and decoding failures centrally. Any local callback runs afterward.
     ///
     /// - Important: 回调线程不固定，更新界面前请切换到 `MainActor`。 Switch to the main actor before updating UI.
     /// - Parameters:
@@ -459,62 +452,11 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
         ]
     }
 
-    // MARK: - 私有实现方法
-
-    /// 完整响应场景处理
-    /// - Returns: 处理结果
-    private func processCompleteResponseData(
-        data: Data,
-        response: HTTPURLResponse
-    ) -> Result<Data, Error> {
-        let statusCode = response.statusCode
-        if let httpError = handleHTTPStatusCode(statusCode) {
-            return .failure(httpError)
-        }
-        do {
-            let json = try JSON(data: data)
-            if !isResponseSuccess(json: json) {
-                return handleCustomError(
-                    jsonData: data,
-                    httpResponse: response,
-                    isCompleteResponse: true
-                )
-            } else {
-                return .success(data)
-            }
-        } catch {
-            return .failure(handleJSONError(error, statusCode: statusCode, originalData: data))
-        }
-    }
-
-    /// 指定业务数据响应处理
-    /// - Returns: 处理结果
-    private func processSpecificResponseData(
-        data: Data,
-        response: HTTPURLResponse
-    ) -> Result<Data, Error> {
-        let statusCode = response.statusCode
-        if let httpError = handleHTTPStatusCode(statusCode) {
-            return .failure(httpError)
-        }
-        do {
-            let json = try JSON(data: data)
-            if !isResponseSuccess(json: json) {
-                return handleCustomError(
-                    jsonData: data,
-                    httpResponse: response,
-                    isCompleteResponse: false
-                )
-            } else {
-                return extractSuccessData(from: json, data: data)
-            }
-        } catch {
-            return .failure(handleJSONError(error, statusCode: statusCode, originalData: data))
-        }
-    }
+    // MARK: - 私有实现方法 / Private implementation
 
     /// 业务错误组装
-    /// - Returns: 错误结果
+    /// Build the business error with response metadata.
+    /// - Returns: 错误结果 The failure result.
     private func processErrorResponseData(
         jsonData: Data,
         httpResponse: HTTPURLResponse,
@@ -557,6 +499,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     // MARK: - Error Handling
 
     /// AFError 统一封装
+    /// Wrap Alamofire errors for consistent reporting.
     /// - Returns: NSError
     private func handleAFError(_ error: AFError) -> Error {
         var userInfo: [String: Any] = [
@@ -588,6 +531,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     }
 
     /// URLError 单独处理
+    /// Map URL loading failures to descriptive errors.
     /// - Returns: NSError
     private func handleURLError(_ error: URLError) -> Error {
         let (message, code): (String, Int) = {
@@ -609,39 +553,17 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     }
 
     /// HTTP 状态码错误处理。
+    /// Normalize non-2xx responses with the original body and underlying error for shared failure handling.
     ///
     /// 非 2xx 时构造标准化错误，并返回给统一失败分发链路。
     /// - Parameters:
-    ///   - statusCode: HTTP 状态码。
-    ///   - data: 原始响应体。
-    ///   - underlyingError: Alamofire 或 URLSession 产生的底层错误。
-    /// - Returns: 非 2xx 时返回标准化错误，2xx 时返回 `nil`。
+    ///   - statusCode: HTTP 状态码。 The HTTP status code.
+    ///   - data: 原始响应体。 The original response body.
+    ///   - underlyingError: Alamofire 或 URLSession 产生的底层错误。 The underlying Alamofire or URLSession error.
+    /// - Returns: 非 2xx 时返回标准化错误，2xx 时返回 `nil`。 A normalized failure for non-2xx responses, otherwise nil.
     /// 只提取错误字段，不对非成功 HTTP 响应执行成功判定或数据转换。
     func handleHTTPStatusCode(_ statusCode: Int, data: Data? = nil,
                                        underlyingError: Error? = nil) -> Error? {
-        guard let base = makeHTTPError(statusCode, data: data, underlyingError: underlyingError)
-        else { return nil }
-        let error = base as NSError
-        var info = error.userInfo
-        if error.domain == "HTTPError" { info[NSLocalizedDescriptionKey] = "请求失败，请稍后重试" }
-        guard let data, let json = try? JSON(data: data) else {
-            return NSError(domain: error.domain, code: error.code, userInfo: info)
-        }
-        if let text = responseConfig.extractFailureReason(from: json, originalData: data)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            info[NSLocalizedDescriptionKey] = text
-        }
-        if let code = responseConfig.extractBusinessCode(from: json, originalData: data) {
-            info["businessCode"] = code
-        }
-        return NSError(domain: error.domain, code: error.code, userInfo: info)
-    }
-
-    private func makeHTTPError(
-        _ statusCode: Int,
-        data: Data? = nil,
-        underlyingError: Error? = nil
-    ) -> Error? {
         guard statusCode < 200 || statusCode >= 300 else { return nil }
         let (message, domain): (String, String) = {
             switch statusCode {
@@ -651,7 +573,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
             case 404: return ("资源未找到", "ClientError")
             case 405: return ("方法不被允许", "ClientError")
             case 500..<600: return ("服务器错误", "ServerError")
-            default: return ("未知HTTP错误", "HTTPError")
+            default: return ("请求失败，请稍后重试", "HTTPError")
             }
         }()
         var userInfo: [String: Any] = [
@@ -660,19 +582,25 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
             "responseCode": statusCode,
             "interceptorConfig": getInterceptorConfig()
         ]
-        if let data = data {
+        if let data {
             userInfo["originalData"] = data
             userInfo["responseData"] = data
+            if let json = try? JSON(data: data) {
+                if let text = responseConfig.extractFailureReason(from: json, originalData: data)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    userInfo[NSLocalizedDescriptionKey] = text
+                }
+                userInfo["businessCode"] = responseConfig.extractBusinessCode(from: json, originalData: data)
+            }
         }
-        if let underlyingError = underlyingError {
-            userInfo[NSUnderlyingErrorKey] = underlyingError
-        }
+        if let underlyingError { userInfo[NSUnderlyingErrorKey] = underlyingError }
         return NSError(domain: domain, code: statusCode, userInfo: userInfo)
     }
 
     // MARK: - Utilities
 
     /// 构造 NSError
+    /// Create an NSError with a message and optional cause.
     /// - Returns: NSError
     private func makeError(
         domain: String,
@@ -694,6 +622,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     }
 
     /// JSON 解析错误加强
+    /// Include the original JSON and status in decoding errors.
     /// - Returns: NSError
     private func handleJSONError(_ error: Error, statusCode: Int, originalData: Data? = nil) -> Error {
         var userInfo: [String: Any] = [
@@ -711,7 +640,7 @@ open class CryoDefaultInterceptor: CryoRequestIntercepting, CryoInterceptorConfi
     }
 }
 
-// MARK: - Alamofire 适配器实现
+// MARK: - Alamofire 适配器实现 / Alamofire adapter
 
 /// InterceptorAdapter
 ///
@@ -726,12 +655,13 @@ actor InterceptorAdapter: RequestInterceptor {
     private let isRefreshRequest = TokenRefreshCoordinator.isRefreshing
 
     /// 初始化适配器
+    /// Configure request adaptation with optional session tracking and an expected destination origin.
     /// - Parameters:
-    ///   - interceptor: 拦截器
+    ///   - interceptor: 拦截器 The request interceptor.
     ///   - tokenManager: tokenManager
-    ///   - authenticationSession: 可选认证会话状态管理器。
-    ///   - authenticationContext: 用于保存请求首次适配时会话 revision 的上下文。
-    ///   - expectedOrigin: 限定适配后的目标源，拒绝编码器或适配器意外改写至其他服务。
+    ///   - authenticationSession: 可选认证会话状态管理器。 An optional authentication session manager.
+    ///   - authenticationContext: 用于保存请求首次适配时会话 revision 的上下文。 Stores the session revision captured at first adaptation.
+    ///   - expectedOrigin: 限定适配后的目标源，拒绝编码器或适配器意外改写至其他服务。 Reject changes of origin introduced by encoding or adaptation.
     init(
         interceptor: CryoRequestIntercepting? = nil,
         tokenManager: CryoTokenManaging? = nil,
@@ -755,15 +685,19 @@ actor InterceptorAdapter: RequestInterceptor {
     }
 
     /// 绑定请求创建时的账号，禁止旧任务借用新凭证。
+    /// Bind to the account at creation so old tasks cannot use new credentials.
     private let accountScope: FlightScope?
     private let generation: UUID?
     /// 仅普通请求提前执行适配。Alamofire 首次适配直接消费它，重试从原始请求重新生成。
+    /// Consume the prepared request on the first attempt. Rebuild retries from the original.
     private var firstAttempt: URLRequest?
 
     /// 预处理不得破坏已编码表单的边界。
+    /// Preserve the multipart boundary during adaptation.
     private let multipartType: String?
 
     /// 完成首次预处理并保存实际待发送的内容。只在交给 Alamofire 前调用。
+    /// Prepare and retain the exact first attempt before handing it to Alamofire.
     func prepare(_ original: URLRequest) async throws -> URLRequest {
         let request = try await adapted(original)
         firstAttempt = request
@@ -771,6 +705,7 @@ actor InterceptorAdapter: RequestInterceptor {
     }
 
     /// 在首次准备和刷新后的每次重试重新获取凭证与签名。
+    /// Refresh credentials and signatures for each attempt.
     private func adapted(_ original: URLRequest) async throws -> URLRequest {
         try checkAccount()
         if let authenticationSession, let authenticationContext {
@@ -794,12 +729,14 @@ actor InterceptorAdapter: RequestInterceptor {
     }
 
     /// 取消准备或切换账号时禁止发送。
+    /// Stop before sending if preparation was cancelled or the account changed.
     private func checkAccount() throws {
         try Task.checkCancellation()
         guard accountScope?.id == generation else { throw URLError(.cancelled) }
     }
 
     /// 同一次尝试只适配一次，不复用上次重试的请求头。
+    /// Adapt once per attempt without recycling headers from earlier retries.
     private func nextAttempt(_ original: URLRequest) async throws -> URLRequest {
         guard let first = firstAttempt else { return try await adapted(original) }
         firstAttempt = nil

@@ -1,14 +1,14 @@
 import Foundation
 import SwiftyJSON
 
-// MARK: - Token 管理协议与默认实现
+// MARK: - Token 管理协议与默认实现 / Token management
 
 /// `CryoTokenManaging` 定义访问和管理 Token 的接口，支持异步获取、设置和刷新。
 /// Provides asynchronous token access and refresh.
 ///
 /// 可自定义实现以适配不同的 Token 存储、刷新逻辑（如 OAuth、JWT、API Key 等）。
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// class MyTokenManager: CryoTokenManaging {
 ///     func getToken() async -> String? { ... }
@@ -50,22 +50,26 @@ public extension CryoTokenManaging {
 }
 
 /// 线程安全的 token 存储 Actor，封装单实例 Token。
+/// An actor protecting one token.
 actor TokenStorageActor {
     nonisolated let flightScope = FlightScope()
     private var token: String?
 
     /// 创建 Token 存储。
+    /// Initialize the store with an optional token.
     /// - Parameter token: 初始 Token。
     init(token: String? = nil) {
         self.token = token
     }
     
     /// 获取 token
+    /// Read the token.
     func get() -> String? {
         token
     }
     
     /// 设置 token
+    /// Replace the token.
     func set(_ newToken: String?) {
         token = newToken
         flightScope.rotate()

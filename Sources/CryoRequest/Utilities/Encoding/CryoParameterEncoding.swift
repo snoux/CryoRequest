@@ -26,6 +26,7 @@ public enum CryoParameterEncoding: Sendable {
     }
 
     /// 由编码器在实际写入请求体时补充 Content-Type，保留显式请求头。
+    /// Set Content-Type when writing a body and preserve explicit headers.
     func encode(_ request: URLRequest, method: HTTPMethod, parameters: RequestParameters, sorted: Bool) throws -> URLRequest {
         let encoding = resolved(for: method)
         if case .json = encoding, case let .model(data) = parameters {
@@ -49,6 +50,7 @@ public enum CryoParameterEncoding: Sendable {
 }
 
 /// 模型在调用处编码，避免将非 Sendable 的业务对象传入网络队列。
+/// Encode at the call site so non-Sendable models stay off the network queue.
 enum RequestParameters {
     case dictionary(Parameters?)
     case model(Result<Data, Error>)
@@ -60,6 +62,7 @@ enum RequestParameters {
     }
 
     /// URL 和表单需要字段名，顶层数组或标量无法推断字段名。
+    /// Query and form encoding require named fields, which arrays and scalars lack.
     func fields() throws -> Parameters? {
         switch self {
         case .dictionary(let fields): return fields
@@ -75,10 +78,12 @@ enum RequestParameters {
 }
 
 /// 只编码一次。编码失败交给 Alamofire 的正常失败路径，禁止发送缺失参数的请求。
+/// Encode once and propagate failures without sending incomplete parameters.
 struct PreparedRequest: URLRequestConvertible {
     private let result: Result<URLRequest, Error>
 
     /// 先追加独立查询项，再让接口编码器处理 parameters，保证签名和去重使用同一请求。
+    /// Append the explicit query before encoding parameters so signing and deduplication use the same request.
     init(_ endpoint: CryoEndpoint, config: CryoRequestConfiguration,
          headers: HTTPHeaders, query: CryoParameters? = nil, parameters: RequestParameters, sorted: Bool = false) {
         result = Result {

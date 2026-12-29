@@ -2,7 +2,7 @@ import Alamofire
 import XCTest
 @testable import CryoRequest
 
-/// 通过实际 request 入口观察到达 URLSession 的凭证及请求头。
+/// 通过实际 request 入口观察到达 URLSession 的凭证及请求头。 Inspect credentials and headers delivered to URLSession by a real request.
 private final class PolicyStub: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

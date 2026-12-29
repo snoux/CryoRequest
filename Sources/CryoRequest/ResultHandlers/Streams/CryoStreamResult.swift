@@ -3,16 +3,16 @@ import Alamofire
 import SwiftyJSON
 import os
 
-// MARK: - 流式请求结果对象
+// MARK: - 流式请求结果对象 / Streaming results
 
 /// 单次流式请求的响应读取入口。
 /// Provides readers for one streaming response.
 ///
 /// 封装 Alamofire DataStreamRequest，提供多种流式数据消费接口：
-/// - 支持原始数据块、SwiftyJSON、Decodable、SSE、自动模型判定等异步流
-/// - 支持自动内容类型判定、流式调试日志、流控制器
+/// - 支持原始数据块、SwiftyJSON、Decodable、SSE、自动模型判定等异步流 Streams raw chunks, SwiftyJSON, Decodable models and SSE with automatic model detection.
+/// - 支持自动内容类型判定、流式调试日志、流控制器 Supports content type detection, stream logging and stream controls.
 ///
-/// ### 使用示例
+/// ### 使用示例 / Example
 /// ```swift
 /// let stream = CryoStreamResult(request: dataStreamRequest)
 /// for try await data in stream.dataStream() { ... }
@@ -70,6 +70,7 @@ public final class CryoStreamResult: Sendable {
     }
 
     /// 每个订阅独立分帧。最后一位消费者提前终止才取消共享请求。
+    /// Frame each subscription independently. Only the last consumer to stop early cancels the transfer.
     private func stream<T>(_ format: StreamFrames.Format,
                            transform: @escaping @Sendable (Data, StreamFrames.Format) throws -> sending T) -> AsyncThrowingStream<T, Error> {
         let state = OSAllocatedUnfairLock<StreamFrames?>(initialState: StreamFrames(format))
@@ -89,7 +90,7 @@ public final class CryoStreamResult: Sendable {
                 guard let request else { return }
                 if let status = request.response?.statusCode, !(200..<300).contains(status),
                    case .stream = chunk.event { return }
-                // 串行队列保证分片顺序。取出状态后在锁外解码，避免持锁调用自定义模型。
+                // 串行队列保证分片顺序。取出状态后在锁外解码，避免持锁调用自定义模型。 A serial queue preserves chunk order. Call custom decoders outside the lock.
                 guard var frames = state.withLock({ current in
                     defer { current = nil }
                     return current
@@ -105,7 +106,7 @@ public final class CryoStreamResult: Sendable {
                     try frames.consume(data, mime: request.response?.mimeType) { bytes, mode in
                         continuation.yield(try transform(bytes, mode))
                     }
-                    // 只有正常处理完分片才放回状态。结束或失败后忽略迟到的分片。
+                    // 只有正常处理完分片才放回状态。结束或失败后忽略迟到的分片。 Restore state only after a successful chunk. Ignore late chunks after completion or failure.
                     if data != nil {
                         state.withLock { [frames] in $0 = frames }
                     } else {
@@ -237,20 +238,27 @@ public final class CryoStreamResult: Sendable {
 }
 
 /// 每个订阅独享的分帧状态。JSON 文档与 NDJSON 行的缓冲上限为 16 MiB。
+/// Per-subscriber framing state with a 16 MiB limit per JSON document or NDJSON line.
 private struct StreamFrames: Sendable {
     /// 自动模式在首次收到响应时按 MIME 类型确定实际格式。
+    /// Automatic mode selects a format from the initial MIME type.
     enum Format: Sendable { case raw, auto, items, sse, lines, document }
     /// 当前订阅采用的分帧方式。
+    /// Framing mode for this subscription.
     private var mode: Format
     /// 保留跨网络分片的事件、行和游标。
+    /// Retain partial events, lines and cursors across chunks.
     private var parser = SSEParser()
     /// 尚未解码的 JSON 文档或单行数据。
+    /// Buffered JSON document or line awaiting decoding.
     private var buffer = Data()
 
     /// 每个新订阅从空缓冲区开始。
+    /// Start every subscription with an empty buffer.
     init(_ mode: Format) { self.mode = mode }
 
     /// 按顺序交付完整记录。传入 nil 表示流结束，尝试交付最后一条 JSON。
+    /// Emit complete records in order. At EOF, try to decode the last JSON value.
     mutating func consume(_ bytes: Data?, mime: String?, emit: (Data, Format) throws -> Void) throws {
         if mode == .auto || mode == .items {
             let type = mime?.lowercased() ?? ""
@@ -286,18 +294,20 @@ private struct StreamFrames: Sendable {
     }
 
     /// 仅交付非空白记录，解码失败也释放本条记录的内容。
+    /// Skip blank records and release the current buffer contents even after a decoding error.
     private mutating func flush(_ emit: (Data, Format) throws -> Void) throws {
         defer { buffer.removeAll(keepingCapacity: true) }
         if buffer.contains(where: { ![9, 10, 13, 32].contains($0) }) { try emit(buffer, mode) }
     }
 }
 
-// MARK: - 通用流式数据项
+// MARK: - 通用流式数据项 / Stream items
 
 /// 数据流交付的内容或错误。
 /// One typed stream payload or failure.
 ///
 /// 封装流式数据块：支持原始Data、SwiftyJSON、模型、SSE事件、错误等类型的统一包装
+/// Wraps bytes, JSON, models, SSE events and failures.
 public enum CryoStreamDataItem {
     /// 原始数据块。
     /// A raw chunk of bytes.
@@ -356,13 +366,14 @@ public enum CryoStreamDataItem {
     }
 }
 
-// MARK: - 控制管理
+// MARK: - 控制管理 / Stream controls
 
 /// 管理单个活跃订阅的流式控制器。
 /// Controls a single active stream consumer.
 ///
 /// 用于管理和控制流式请求的控制器，支持随时启动、停止流消费任务。
 /// 控制器及消费回调位于主执行器，分帧和解码仍在每个订阅的后台串行队列执行。
+/// Start and stop consumption on the main actor. Each subscription frames and decodes data on a background serial queue.
 @MainActor
 public final class CryoStreamController {
     /// 关联的 CryoStreamResult
@@ -432,7 +443,7 @@ public final class CryoStreamController {
                     if Task.isCancelled || !receive(item) { break }
                 }
             } catch {
-                // 需要处理传输或解码错误时使用对应的 AsyncThrowingStream。
+                // 需要处理传输或解码错误时使用对应的 AsyncThrowingStream。 Use the corresponding AsyncThrowingStream to handle transport or decoding failures.
             }
         }
     }
