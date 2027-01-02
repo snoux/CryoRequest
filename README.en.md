@@ -104,39 +104,57 @@ struct ContentView: View {
 
 ## Request lifecycle
 
-Calling `request(endpoint)` starts the request. For orders or deletions, wait for confirmation before calling it. This preview shows how the built-in interceptor handles a standard JSON request with CryoJSON.
+Calling `request(endpoint)` starts the request. For orders or deletions, wait for confirmation before calling it.
+
+In this preview, CryoJSON parses the response and the interceptor checks it. Follow the request down the left column. The red boxes show where it can fail. Any failure goes straight to the caller.
 
 ```mermaid
-flowchart TB
-    accTitle: CryoRequest · Request lifecycle
-    accDescr: The request returns a CryoResult. Each read delivers the requested value after transport and business checks, or reports an error.
+block-beta
+    columns 5
+    Request("01 Start a request<br/>Encode parameters synchronously"):2 space Handle("Return CryoResult<br/>One result, multiple reads"):2
+    space:5
+    Prepare("02 Prepare asynchronously<br/>Apply credentials and sign if configured"):2 space SetupError("Preparation failed"):2
+    space:5
+    Send("03 Send or share<br/>Reuse a matching request with .share"):2 space Duplicate(".reject blocked a duplicate"):2
+    space:5
+    HTTP("04 Check the HTTP response<br/>Transport succeeded with a final 2xx"):2 space TransportError("Network or HTTP error"):2
+    space:5
+    Validate("05 Check business rules<br/>The interceptor checks the JSON"):2 space BusinessError("Invalid JSON or failed check"):2
+    space:5
+    Read("06 Select and convert<br/>The reader sets the return type"):2 space ReadError("Selection or conversion failed"):2
+    space:5
+    Result("✓ Return the requested value<br/>Async return or success callback"):2 space Failure("✕ Report the error<br/>Throw or invoke the failure callback"):2
 
-    Request("01 Start request<br/>Encode inputs<br/>synchronously"):::entry --> Prepare("02 Async setup<br/>Optional auth<br/>and signing"):::step
-    Request --> Handle("Return<br/>CryoResult<br/>Multiple reads"):::entry
-    Prepare --> Send("03 Send or join<br/>Reuse with<br/>.share"):::step
-    Send --> HTTP("04 Check HTTP<br/>Transfer OK<br/>Final status 2xx"):::step
-    HTTP -->|Pass| Validate("05 Check rules<br/>Parse JSON and<br/>validate with<br/>the interceptor"):::select
-    Validate -->|Pass| Read("06 Read data<br/>Select data and<br/>convert to the<br/>requested type"):::select
-    Read --> Result("✓ Return value<br/>Async result or<br/>callback"):::success
-
-    Prepare -.->|"Preparation failed"| E1(( )):::reason
-    Send -.->|".reject blocked<br/>a duplicate"| E2(( )):::reason
-    HTTP -.->|"Network or<br/>HTTP error"| E3(( )):::reason
-    Validate -.->|"Invalid JSON or<br/>failed check"| E4(( )):::reason
-    Read -.->|"Selection or<br/>conversion failed"| Failure
-    E1 --- E2 --- E3 --- E4 --> Failure("✕ Report error<br/>Throw or call<br/>failure handler"):::error
-
-    Handle ~~~ E1
-    linkStyle 0,1,2,3,4 stroke:#32AAC5,stroke-width:2px
-    linkStyle 5,6 stroke:#20AE86,stroke-width:2px
-    linkStyle 7,8,9,10,11,12,13,14,15 stroke:#DF7080,stroke-width:1.5px
+    Request --> Prepare
+    Prepare --> Send
+    Send --> HTTP
+    HTTP -- "Pass" --> Validate
+    Validate -- "Pass" --> Read
+    Read --> Result
+    Request --> Handle
+    Prepare --> SetupError
+    Send --> Duplicate
+    HTTP --> TransportError
+    Validate --> BusinessError
+    Read --> ReadError
+    SetupError --- Duplicate
+    Duplicate --- TransportError
+    TransportError --- BusinessError
+    BusinessError --- ReadError
+    ReadError --> Failure
 
     classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
     classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
     classDef select fill:#242D4C,stroke:#9786DD,color:#F3EEFF
     classDef success fill:#103632,stroke:#28B788,color:#79F1C7
     classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
-    classDef reason fill:#DF7080,stroke:#DF7080
+    classDef reason fill:#342434,stroke:#A95867,color:#FFB3BA
+    class Request,Handle entry
+    class Prepare,Send,HTTP step
+    class Validate,Read select
+    class Result success
+    class Failure error
+    class SetupError,Duplicate,TransportError,BusinessError,ReadError reason
 ```
 
 You can [read the same `CryoResult` multiple times](#reading-values) without resending the request. CryoJSON handles model decoding.

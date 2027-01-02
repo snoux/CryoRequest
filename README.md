@@ -110,39 +110,57 @@ struct ContentView: View {
 
 ## 网络请求流程
 
-调用 `request(endpoint)` 就会启动请求。下单、删除等操作应等用户确认后再调用。下图预览接入 CryoJSON 后，内置拦截器处理普通 JSON 请求的流程。
+调用 `request(endpoint)` 就会启动请求。下单、删除等操作应等用户确认后再调用。
+
+下图预览接入 CryoJSON 后的普通 JSON 请求。左侧是请求步骤，右侧红框是对应的失败原因。任一步失败都会直接向调用方报告错误。
 
 ```mermaid
-flowchart TB
-    accTitle: CryoRequest · 网络请求流程
-    accDescr: 发起请求时返回 CryoResult。通过网络和业务校验后向调用方交付读取结果，任一步骤失败则报告错误。
+block-beta
+    columns 5
+    Request("01 发起请求<br/>同步编码参数"):2 space Handle("返回 CryoResult<br/>可多次读取同一结果"):2
+    space:5
+    Prepare("02 异步准备请求<br/>按配置加载凭证并签名"):2 space SetupError("请求准备失败"):2
+    space:5
+    Send("03 发送或复用请求<br/>默认发送新请求，.share 可复用"):2 space Duplicate(".reject 拒绝重复请求"):2
+    space:5
+    HTTP("04 检查网络与 HTTP 状态<br/>传输成功且最终状态码为 2xx"):2 space TransportError("网络或 HTTP 错误"):2
+    space:5
+    Validate("05 业务校验<br/>CryoJSON 解析响应，拦截器校验"):2 space BusinessError("解析失败或业务未通过"):2
+    space:5
+    Read("06 提取与转换<br/>拦截器提取数据，读取方法决定类型"):2 space ReadError("提取或转换失败"):2
+    space:5
+    Result("✓ 返回结果<br/>异步返回值或成功回调"):2 space Failure("✕ 报告错误<br/>抛出错误或触发失败回调"):2
 
-    Request("01 发起请求<br/>同步编码参数"):::entry --> Prepare("02 异步准备<br/>按需加载凭证<br/>并签名"):::step
-    Request --> Handle("返回 CryoResult<br/>可多次读取"):::entry
-    Prepare --> Send("03 发送请求<br/>.share 可复用"):::step
-    Send --> HTTP("04 检查响应<br/>传输成功<br/>HTTP 2xx"):::step
-    HTTP -->|通过| Validate("05 业务校验<br/>CryoJSON 解析<br/>拦截器校验"):::select
-    Validate -->|通过| Read("06 提取与转换<br/>拦截器选取数据<br/>按目标类型转换"):::select
-    Read --> Result("✓ 返回结果<br/>异步返回值<br/>或成功回调"):::success
-
-    Prepare -.->|"请求准备失败"| E1(( )):::reason
-    Send -.->|".reject 拒绝<br/>重复请求"| E2(( )):::reason
-    HTTP -.->|"网络或 HTTP 错误"| E3(( )):::reason
-    Validate -.->|"解析失败或<br/>业务未通过"| E4(( )):::reason
-    Read -.->|"提取或转换失败"| Failure
-    E1 --- E2 --- E3 --- E4 --> Failure("✕ 报告错误<br/>抛出错误<br/>或失败回调"):::error
-
-    Handle ~~~ E1
-    linkStyle 0,1,2,3,4 stroke:#32AAC5,stroke-width:2px
-    linkStyle 5,6 stroke:#20AE86,stroke-width:2px
-    linkStyle 7,8,9,10,11,12,13,14,15 stroke:#DF7080,stroke-width:1.5px
+    Request --> Prepare
+    Prepare --> Send
+    Send --> HTTP
+    HTTP -- "通过" --> Validate
+    Validate -- "通过" --> Read
+    Read --> Result
+    Request --> Handle
+    Prepare --> SetupError
+    Send --> Duplicate
+    HTTP --> TransportError
+    Validate --> BusinessError
+    Read --> ReadError
+    SetupError --- Duplicate
+    Duplicate --- TransportError
+    TransportError --- BusinessError
+    BusinessError --- ReadError
+    ReadError --> Failure
 
     classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
     classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
     classDef select fill:#242D4C,stroke:#9786DD,color:#F3EEFF
     classDef success fill:#103632,stroke:#28B788,color:#79F1C7
     classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
-    classDef reason fill:#DF7080,stroke:#DF7080
+    classDef reason fill:#342434,stroke:#A95867,color:#FFB3BA
+    class Request,Handle entry
+    class Prepare,Send,HTTP step
+    class Validate,Read select
+    class Result success
+    class Failure error
+    class SetupError,Duplicate,TransportError,BusinessError,ReadError reason
 ```
 
 同一个 `CryoResult` 可以[多次读取](#取值)，不会重复发请求。读取模型时，由 CryoJSON 解码。
