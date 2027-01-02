@@ -76,33 +76,78 @@ section small{font-size:16px}
   footer+footer { margin-top:10px; padding-left:18px; text-align:center }
   .caller:before { left:50%; color:var(--blue) }
 }
+
+  .routes { position: relative; }
+  .routes section { margin-left: 140px; width: 294px; padding: 10px 6px 10px 38px; min-height: 86px; align-content: center; }
+  .routes i { left: 4px; width: 30px; }
+  .routes b { font-size: 17px; }
+  .routes small { font-size: 14px; line-height: 1.4; }
+  .raw {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 124px;
+    padding: 12px 4px;
+    background: #103932;
+    color: #58e4b7;
+    text-align: center;
+    border: 1px solid #288773;
+    border-radius: 12px;
+  }
+  .raw::before, .raw::after {
+    content: "↓";
+    position: absolute;
+    left: 50%;
+    font: 22px/16px Arial, sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: end;
+    background: linear-gradient(#58e4b7, #58e4b7) center top / 2px calc(100% - 8px) no-repeat;
+    transform: translateX(-50%);
+  }
+  .raw::before { bottom: 100%; height: calc(177px - 50%); }
+  .raw::after { top: 100%; height: calc(175px - 50%); }
+@media (max-width: 859px) {
+    .routes section { width: 100%; margin-left: 0; }
+    .raw { position: relative; top: auto; transform: none; width: 100%; margin-top: 14px; }
+    .raw::before, .raw::after { display: none; }
+    .routes .raw + .row section::before { content: "业务读取"; font: 14px/30px system-ui; }
+    .routes .raw + .row em { display: none; }
+    #en .routes .raw + .row section::before { content: "Business data"; }
+}
 </style>
 </head>
 <body>
 <main>
 <div id="en" lang="en">
-<header>CryoRequest <span>HTTP request / JSON response</span><a href="#zh" lang="zh-Hans">简体中文</a></header>
+<header>CryoRequest <span>HTTP request / Response handling</span><a href="#zh" lang="zh-Hans">简体中文</a></header>
 <article><b>Caller starts the request</b></article>
 <div class="row"><section><i>01</i><b>Build the request</b><small>Encode parameters and apply configured auth</small></section><aside>Request setup failed</aside></div>
 <div class="row"><section><i>02</i><b>Send asynchronously</b><small>Send or reuse an in-flight request</small></section><aside>Duplicate rejected</aside></div>
 <div class="row"><section><i>03</i><b>Receive the response</b><small>Wait for the transfer to complete</small></section><aside>Connection failed or timed out</aside></div>
 <div class="row"><section><i>04</i><b>Check transport and HTTP status</b><small>Transfer succeeded with a final 2xx</small></section><aside>Invalid response or HTTP error</aside></div>
+<div class="routes">
+<div class="raw"><b>rawData()</b><small>Full body without JSON or business checks</small></div>
 <div class="row"><section class="purple"><em>Pass</em><i>05</i><b>Check business rules</b><small>The interceptor checks the parsed JSON</small></section><aside>Invalid JSON or business error</aside></div>
 <div class="row"><section class="purple"><em>Pass</em><i>06</i><b>Select the payload</b><small>The interceptor extracts the requested data</small></section><aside>Extraction failed</aside></div>
 <div class="row"><section class="purple"><i>07</i><b>Convert as needed</b><small>CryoJSON reads values or decodes models</small></section><aside>Conversion or decoding failed</aside></div>
+</div>
 <div class="row outcome"><footer><b>✓ Return the result</b><small>Deliver the requested data or model</small></footer><footer><b>✕ Handle errors</b><small>Report the cause</small></footer></div>
 <article class="caller"><b>Caller receives the result</b><small>Use async/await or a completion handler to receive the value or error</small></article>
 </div>
 <div id="zh" lang="zh-Hans">
-<header>CryoRequest <span>普通请求　/　JSON 响应</span><a href="#en" lang="en">English</a></header>
+<header>CryoRequest <span>普通请求　/　响应处理</span><a href="#en" lang="en">English</a></header>
 <article><b>调用方发起请求</b></article>
 <div class="row"><section><i>01</i><b>构建请求</b><small>编码参数，按配置加载凭证并签名</small></section><aside>请求准备失败</aside></div>
 <div class="row"><section><i>02</i><b>异步发送请求</b><small>发送新请求或复用进行中的请求</small></section><aside>重复请求被拒绝</aside></div>
 <div class="row"><section><i>03</i><b>接收服务器响应</b><small>等待网络传输完成</small></section><aside>连接失败或请求超时</aside></div>
 <div class="row"><section><i>04</i><b>检查网络与 HTTP 状态</b><small>传输成功且最终状态码为 2xx</small></section><aside>响应无效或 HTTP 错误</aside></div>
+<div class="routes">
+<div class="raw"><b>rawData()</b><small>直接读取完整响应体，跳过业务处理</small></div>
 <div class="row"><section class="purple"><em>通过</em><i>05</i><b>校验业务结果</b><small>CryoJSON 解析响应，拦截器校验业务码</small></section><aside>解析失败或业务未通过</aside></div>
 <div class="row"><section class="purple"><em>通过</em><i>06</i><b>提取目标数据</b><small>拦截器按配置选取需要的数据</small></section><aside>数据提取失败</aside></div>
 <div class="row"><section class="purple"><i>07</i><b>按需转换数据</b><small>CryoJSON 按读取方式取值或解码模型</small></section><aside>类型转换或模型解码失败</aside></div>
+</div>
 <div class="row outcome"><footer><b>✓ 返回请求结果</b><small>交付所需的数据或模型</small></footer><footer><b>✕ 统一错误处理</b><small>报告失败原因</small></footer></div>
 <article class="caller"><b>调用方接收结果</b><small>使用 async/await 等待结果，或通过闭包接收成功与失败通知</small></article>
 </div>

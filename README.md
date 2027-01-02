@@ -110,13 +110,14 @@ struct ContentView: View {
 
 ## 网络请求流程
 
-下图预览接入 CryoJSON 后的普通 JSON 请求。沿左侧向下看，任一步失败都会直接进入错误处理。
+下图预览接入 CryoJSON 后的普通请求。沿主线向下看，任一步失败都会直接进入错误处理。
 
-![调用方发起请求 → 构建请求 → 异步发送请求 → 接收服务器响应 → 检查网络与 HTTP 状态 → 校验业务结果 → 提取目标数据 → 按需转换数据 → 调用方接收结果。任一步失败都会向调用方报告错误。](assets/request-flow-zh.svg)
+![网络和 HTTP 校验通过后，rawData() 直接返回完整响应体。业务读取继续校验、提取和转换。失败时向调用方报告错误。](assets/request-flow-zh.svg)
 
 调用 `request(endpoint)` 会启动请求并同步返回 `CryoResult`。下单、删除等操作应等用户确认后再调用。通过同一个 `CryoResult` [多次读取](#取值)不会重复发送请求。
 
 - **[重复请求](#共享与取消)**　默认每次都发送新请求。已有相同请求进行中时，`.share` 共享传输，`.reject` 返回 `.duplicate`。
+- **原始响应体**　网络和 HTTP 校验通过后，`try await result.rawData()` 直接返回完整的 `Data`，跳过 JSON 解析、业务校验和数据提取。要访问 Alamofire 的 `DataRequest` 对象，用 `try await result.underlyingRequest()`。
 - **HTTP 401**　启用凭证刷新后，刷新成功时最多重试一次。
 - **完整响应**　`rawJSON()` 和 `fullJSON()` 都检查 HTTP 状态并返回完整 JSON。前者跳过业务校验，后者要求校验通过。
 

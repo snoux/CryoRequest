@@ -104,13 +104,14 @@ struct ContentView: View {
 
 ## Request lifecycle
 
-This preview shows a standard JSON request with CryoJSON. Follow the steps on the left. A failure at any step goes straight to error handling.
+This preview shows a standard request with CryoJSON. A failure at any step goes straight to error handling.
 
-![Caller starts the request → Build the request → Send asynchronously → Receive the response → Check transport and HTTP status → Check business rules → Select the payload → Convert as needed → Caller receives the result. Any failure is reported to the caller.](assets/request-flow-en.svg)
+![After transport and HTTP checks, rawData() returns the entire body. Business reads continue with validation, extraction and conversion. Failures go to the caller.](assets/request-flow-en.svg)
 
 Calling `request(endpoint)` starts the request and returns a `CryoResult` synchronously. For orders or deletions, wait for confirmation before calling it. You can [read the same result multiple times](#reading-values) without resending the request.
 
 - **[Duplicate requests](#sharing-and-cancellation)** are sent separately by default. If an identical request is in flight, `.share` joins it and `.reject` returns `.duplicate`.
+- **Raw response body**　After transport and HTTP checks, `try await result.rawData()` returns the entire body as `Data` without JSON parsing, business checks or extraction. To access the Alamofire `DataRequest` object, use `try await result.underlyingRequest()`.
 - **HTTP 401** can trigger one retry if credential refresh is enabled and succeeds.
 - **Full responses** from `rawJSON()` and `fullJSON()` both require a successful HTTP status. Only `fullJSON()` requires business validation.
 
