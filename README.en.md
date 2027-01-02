@@ -104,44 +104,55 @@ struct ContentView: View {
 
 ## Request lifecycle
 
-Calling `request(endpoint)` starts the request. For orders or deletions, wait for confirmation before calling it.
-
-In this preview, CryoJSON parses the response and the interceptor checks it. Follow the request down the left column. The red boxes show where it can fail. Any failure goes straight to the caller.
+This preview shows a standard JSON request with CryoJSON. Follow the steps on the left. A failure at any step goes straight to error handling.
 
 ```mermaid
 block-beta
     columns 5
-    Request("01 Start a request<br/>Encode parameters synchronously"):2 space Handle("Return CryoResult<br/>One result, multiple reads"):2
+    Start("Caller starts the request"):5
     space:5
-    Prepare("02 Prepare asynchronously<br/>Apply credentials and sign if configured"):2 space SetupError("Preparation failed"):2
+    Build("01 Build the request<br/>Encode parameters and apply configured auth"):2 space SetupError("Request setup failed"):2
     space:5
-    Send("03 Send or share<br/>Reuse a matching request with .share"):2 space Duplicate(".reject blocked a duplicate"):2
+    Send("02 Send asynchronously<br/>Send or reuse an in-flight request"):2 space Duplicate("Duplicate rejected"):2
     space:5
-    HTTP("04 Check the HTTP response<br/>Transport succeeded with a final 2xx"):2 space TransportError("Network or HTTP error"):2
+    Receive("03 Receive the response<br/>Wait for the transfer to complete"):2 space NetworkError("Connection failed or timed out"):2
     space:5
-    Validate("05 Check business rules<br/>The interceptor checks the JSON"):2 space BusinessError("Invalid JSON or failed check"):2
+    HTTP("04 Check transport and HTTP status<br/>Transfer succeeded with a final 2xx"):2 space HTTPError("Invalid response or HTTP error"):2
     space:5
-    Read("06 Select and convert<br/>The reader sets the return type"):2 space ReadError("Selection or conversion failed"):2
+    Validate("05 Check business rules<br/>The interceptor checks the parsed JSON"):2 space BusinessError("Invalid JSON or business error"):2
     space:5
-    Result("✓ Return the requested value<br/>Async return or success callback"):2 space Failure("✕ Report the error<br/>Throw or invoke the failure callback"):2
+    Select("06 Select the payload<br/>The interceptor extracts the requested data"):2 space SelectionError("Extraction failed"):2
+    space:5
+    Convert("07 Convert as needed<br/>CryoJSON reads values or decodes models"):2 space ConversionError("Conversion or decoding failed"):2
+    space:5
+    Result("✓ Return the result<br/>Deliver the requested data or model"):2 space Failure("✕ Handle errors<br/>Report the cause"):2
+    space:5
+    Caller("Caller receives the result<br/>Use async/await or a completion handler to receive the value or error"):5
 
-    Request --> Prepare
-    Prepare --> Send
-    Send --> HTTP
+    Start --> Build
+    Build --> Send
+    Send --> Receive
+    Receive --> HTTP
     HTTP -- "Pass" --> Validate
-    Validate -- "Pass" --> Read
-    Read --> Result
-    Request --> Handle
-    Prepare --> SetupError
+    Validate -- "Pass" --> Select
+    Select --> Convert
+    Convert --> Result
+    Build --> SetupError
     Send --> Duplicate
-    HTTP --> TransportError
+    Receive --> NetworkError
+    HTTP --> HTTPError
     Validate --> BusinessError
-    Read --> ReadError
+    Select --> SelectionError
+    Convert --> ConversionError
     SetupError --- Duplicate
-    Duplicate --- TransportError
-    TransportError --- BusinessError
-    BusinessError --- ReadError
-    ReadError --> Failure
+    Duplicate --- NetworkError
+    NetworkError --- HTTPError
+    HTTPError --- BusinessError
+    BusinessError --- SelectionError
+    SelectionError --- ConversionError
+    ConversionError --> Failure
+    Result --> Caller
+    Failure --> Caller
 
     classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
     classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
@@ -149,15 +160,15 @@ block-beta
     classDef success fill:#103632,stroke:#28B788,color:#79F1C7
     classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
     classDef reason fill:#342434,stroke:#A95867,color:#FFB3BA
-    class Request,Handle entry
-    class Prepare,Send,HTTP step
-    class Validate,Read select
+    class Start,Caller entry
+    class Build,Send,Receive,HTTP step
+    class Validate,Select,Convert select
     class Result success
     class Failure error
-    class SetupError,Duplicate,TransportError,BusinessError,ReadError reason
+    class SetupError,Duplicate,NetworkError,HTTPError,BusinessError,SelectionError,ConversionError reason
 ```
 
-You can [read the same `CryoResult` multiple times](#reading-values) without resending the request. CryoJSON handles model decoding.
+Calling `request(endpoint)` starts the request and returns a `CryoResult` synchronously. For orders or deletions, wait for confirmation before calling it. You can [read the same result multiple times](#reading-values) without resending the request.
 
 - **[Duplicate requests](#sharing-and-cancellation)** are sent separately by default. If an identical request is in flight, `.share` joins it and `.reject` returns `.duplicate`.
 - **HTTP 401** can trigger one retry if credential refresh is enabled and succeeds.
