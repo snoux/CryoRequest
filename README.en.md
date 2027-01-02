@@ -106,42 +106,42 @@ struct ContentView: View {
 
 Calling `request(endpoint)` starts the request. For orders or deletions, wait for confirmation before calling it. This preview shows how the built-in interceptor handles a standard JSON request with CryoJSON.
 
-<table>
-  <tr>
-    <td><b>01</b> <strong>Start a request</strong><br><code>request</code> encodes parameters synchronously</td>
-    <td>→ Return <code>CryoResult</code><br>Read the same result multiple times</td>
-  </tr>
-  <tr>
-    <td><b>02</b> <strong>Prepare asynchronously</strong><br>Load credentials, adapt and sign as configured</td>
-    <td><b>↳</b> Preparation failed</td>
-  </tr>
-  <tr>
-    <td><b>03</b> <strong>Send or share</strong><br>Send a new request or use <code>.share</code> to join a matching one</td>
-    <td><b>↳</b> <code>.reject</code> blocked a duplicate</td>
-  </tr>
-  <tr>
-    <td><b>04</b> <strong>Check the HTTP response</strong><br>Continue on successful transport and a final 2xx status</td>
-    <td><b>↳</b> Network or HTTP error</td>
-  </tr>
-  <tr>
-    <td><b>05</b> <strong>Validate the response</strong><br>CryoJSON parses the body. The interceptor checks business rules.</td>
-    <td><b>↳</b> Invalid JSON or failed business check</td>
-  </tr>
-  <tr>
-    <td><b>06</b> <strong>Select and convert</strong><br>The interceptor selects the data. The read method determines its type.</td>
-    <td><b>↳</b> Selection or conversion failed</td>
-  </tr>
-  <tr>
-    <td><strong>✓ Return the requested value</strong><br>Async return or success callback</td>
-    <td><strong>✕ Report the error</strong><br>Throw or invoke the failure callback</td>
-  </tr>
-</table>
+```mermaid
+flowchart TB
+    accTitle: CryoRequest · Request lifecycle
+    accDescr: The request returns a CryoResult. Each read delivers the requested value after transport and business checks, or reports an error.
 
-[HTML flowchart](assets/request-flow.html#en) · Download and open in a browser for the styled diagram.
+    Request("01　Start a request<br/>Encode parameters<br/>synchronously"):::entry --> Prepare("02　Async preparation<br/>Apply credentials and<br/>sign if configured"):::step
+    Request --> Handle("Return CryoResult<br/>One result, multiple reads"):::entry
+    Prepare --> Send("03　Send or share<br/>Send a new request<br/>or join with .share"):::step
+    Send --> HTTP("04　Check the response<br/>Successful transfer<br/>and final 2xx status"):::step
+    HTTP -->|Pass| Validate("05　Check business rules<br/>CryoJSON parses the body<br/>The interceptor validates it"):::select
+    Validate -->|Pass| Read("06　Select and convert<br/>The interceptor selects data<br/>The reader sets the type"):::select
+    Read --> Result("✓　Deliver the result<br/>Async return or<br/>success callback"):::success
+
+    Prepare -.->|"Preparation failed"| E1(( )):::reason
+    Send -.->|".reject blocked a duplicate"| E2(( )):::reason
+    HTTP -.->|"Network or HTTP error"| E3(( )):::reason
+    Validate -.->|"Invalid JSON or<br/>failed business check"| E4(( )):::reason
+    Read -.->|"Selection or conversion failed"| Failure
+    E1 --- E2 --- E3 --- E4 --> Failure("✕　Report the error<br/>Throw or invoke<br/>the failure callback"):::error
+
+    Handle ~~~ E1
+    linkStyle 0,1,2,3,4 stroke:#32AAC5,stroke-width:2px
+    linkStyle 5,6 stroke:#20AE86,stroke-width:2px
+    linkStyle 7,8,9,10,11,12,13,14,15 stroke:#DF7080,stroke-width:1.5px
+
+    classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
+    classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
+    classDef select fill:#242D4C,stroke:#9786DD,color:#F3EEFF
+    classDef success fill:#103632,stroke:#28B788,color:#79F1C7
+    classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
+    classDef reason fill:#DF7080,stroke:#DF7080
+```
 
 You can [read the same `CryoResult` multiple times](#reading-values) without resending the request. CryoJSON handles model decoding.
 
-- **[Duplicate requests](#sharing-and-cancellation)** can share an identical in-flight request with `.share`. With `.reject`, the new request fails with `.duplicate`.
+- **[Duplicate requests](#sharing-and-cancellation)** are sent separately by default. If an identical request is in flight, `.share` joins it and `.reject` returns `.duplicate`.
 - **HTTP 401** can trigger one retry if credential refresh is enabled and succeeds.
 - **Full responses** from `rawJSON()` and `fullJSON()` both require a successful HTTP status. Only `fullJSON()` requires business validation.
 

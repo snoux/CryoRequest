@@ -112,42 +112,42 @@ struct ContentView: View {
 
 调用 `request(endpoint)` 就会启动请求。下单、删除等操作应等用户确认后再调用。下图预览接入 CryoJSON 后，内置拦截器处理普通 JSON 请求的流程。
 
-<table>
-  <tr>
-    <td><b>01</b> <strong>发起请求</strong><br><code>request</code> 同步编码参数</td>
-    <td>→ 返回 <code>CryoResult</code><br>可多次读取同一结果</td>
-  </tr>
-  <tr>
-    <td><b>02</b> <strong>异步准备请求</strong><br>按配置加载凭证、调整请求并签名</td>
-    <td><b>↳</b> 请求准备失败</td>
-  </tr>
-  <tr>
-    <td><b>03</b> <strong>发送或复用请求</strong><br>默认发送新请求，<code>.share</code> 可复用相同请求</td>
-    <td><b>↳</b> <code>.reject</code> 拒绝重复请求</td>
-  </tr>
-  <tr>
-    <td><b>04</b> <strong>检查传输结果和 HTTP 状态</strong><br>传输成功且最终状态码为 2xx 才继续</td>
-    <td><b>↳</b> 网络或 HTTP 错误</td>
-  </tr>
-  <tr>
-    <td><b>05</b> <strong>校验业务结果</strong><br>CryoJSON 解析响应，拦截器检查业务规则</td>
-    <td><b>↳</b> 解析失败或业务未通过</td>
-  </tr>
-  <tr>
-    <td><b>06</b> <strong>提取数据并按需转换</strong><br>拦截器提取数据，读取方法决定返回类型</td>
-    <td><b>↳</b> 提取或转换失败</td>
-  </tr>
-  <tr>
-    <td><strong>✓ 返回结果给调用方</strong><br>异步返回值或成功回调</td>
-    <td><strong>✕ 向调用方报告错误</strong><br>抛出错误或触发失败回调</td>
-  </tr>
-</table>
+```mermaid
+flowchart TB
+    accTitle: CryoRequest · 网络请求流程
+    accDescr: 发起请求时返回 CryoResult。通过网络和业务校验后向调用方交付读取结果，任一步骤失败则报告错误。
 
-[HTML 流程图](assets/request-flow.html#zh) · 下载后可在浏览器中查看完整配色和连线。
+    Request("01　发起请求<br/>request 同步编码参数"):::entry --> Prepare("02　异步准备请求<br/>按配置加载凭证并签名"):::step
+    Request --> Handle("返回 CryoResult<br/>可多次读取同一结果"):::entry
+    Prepare --> Send("03　发送或复用请求<br/>可用 .share 共享传输"):::step
+    Send --> HTTP("04　检查网络与 HTTP<br/>传输成功，最终返回 2xx"):::step
+    HTTP -->|通过| Validate("05　校验业务结果<br/>CryoJSON 解析响应<br/>拦截器检查业务规则"):::select
+    Validate -->|通过| Read("06　提取并按需转换<br/>拦截器提取目标数据<br/>读取方法决定返回类型"):::select
+    Read --> Result("✓　返回结果给调用方<br/>异步返回值或成功回调"):::success
+
+    Prepare -.->|"请求准备失败"| E1(( )):::reason
+    Send -.->|".reject 拒绝重复请求"| E2(( )):::reason
+    HTTP -.->|"网络或 HTTP 错误"| E3(( )):::reason
+    Validate -.->|"解析失败或业务未通过"| E4(( )):::reason
+    Read -.->|"提取或转换失败"| Failure
+    E1 --- E2 --- E3 --- E4 --> Failure("✕　向调用方报告错误<br/>抛出错误或触发失败回调"):::error
+
+    Handle ~~~ E1
+    linkStyle 0,1,2,3,4 stroke:#32AAC5,stroke-width:2px
+    linkStyle 5,6 stroke:#20AE86,stroke-width:2px
+    linkStyle 7,8,9,10,11,12,13,14,15 stroke:#DF7080,stroke-width:1.5px
+
+    classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
+    classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
+    classDef select fill:#242D4C,stroke:#9786DD,color:#F3EEFF
+    classDef success fill:#103632,stroke:#28B788,color:#79F1C7
+    classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
+    classDef reason fill:#DF7080,stroke:#DF7080
+```
 
 同一个 `CryoResult` 可以[多次读取](#取值)，不会重复发请求。读取模型时，由 CryoJSON 解码。
 
-- **[重复请求](#共享与取消)**　已有相同请求进行中时，`.share` 共享传输，`.reject` 返回 `.duplicate`。
+- **[重复请求](#共享与取消)**　默认每次都发送新请求。已有相同请求进行中时，`.share` 共享传输，`.reject` 返回 `.duplicate`。
 - **HTTP 401**　启用凭证刷新后，刷新成功时最多重试一次。
 - **完整响应**　`rawJSON()` 和 `fullJSON()` 都检查 HTTP 状态并返回完整 JSON。前者跳过业务校验，后者要求校验通过。
 
