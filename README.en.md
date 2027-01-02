@@ -6,7 +6,7 @@
 
 CryoRequest is a Swift networking library built on Alamofire. Define an endpoint, send a request and decode the response with async/await or callbacks. Configure business errors once per client and read multiple values from a single response.
 
-[Quick start](#quick-start) · [Parameters](#parameters) · [Reading values](#reading-values) · [Response rules](#response-rules) · [Endpoint overrides](#endpoint-overrides) · [Sharing and cancellation](#sharing-and-cancellation) · [Stubs](#stubs-and-field-conversion) · [Transfers](#uploads-and-downloads) · [SSE](#server-sent-events) · [Logging](#logging) · [Framework comparison](#framework-comparison)
+[Quick start](#quick-start) · [Request lifecycle](#request-lifecycle) · [Parameters](#parameters) · [Reading values](#reading-values) · [Response rules](#response-rules) · [Endpoint overrides](#endpoint-overrides) · [Sharing and cancellation](#sharing-and-cancellation) · [Stubs](#stubs-and-field-conversion) · [Transfers](#uploads-and-downloads) · [SSE](#server-sent-events) · [Logging](#logging) · [Framework comparison](#framework-comparison)
 
 ## Quick start
 
@@ -101,6 +101,49 @@ struct ContentView: View {
 ```
 
 **Switch to live requests.** Remove `$0.stubEnabled = true` in step 2 and the `stub:` argument in step 3. Replace the host and path with your own. The remaining examples assume this setup. With stubbing enabled, unmatched requests fail by default and Release builds reject ordinary requests.
+
+## Request lifecycle
+
+Calling `request(endpoint)` starts the request. For orders or deletions, wait for confirmation before calling it. This preview shows how the built-in interceptor handles a standard JSON request with CryoJSON.
+
+<table>
+  <tr>
+    <td><b>01</b> <strong>Start a request</strong><br><code>request</code> encodes parameters synchronously</td>
+    <td>→ Return <code>CryoResult</code><br>Read the same result multiple times</td>
+  </tr>
+  <tr>
+    <td><b>02</b> <strong>Prepare asynchronously</strong><br>Load credentials, adapt and sign as configured</td>
+    <td><b>↳</b> Preparation failed</td>
+  </tr>
+  <tr>
+    <td><b>03</b> <strong>Send or share</strong><br>Send a new request or use <code>.share</code> to join a matching one</td>
+    <td><b>↳</b> <code>.reject</code> blocked a duplicate</td>
+  </tr>
+  <tr>
+    <td><b>04</b> <strong>Check the HTTP response</strong><br>Continue on successful transport and a final 2xx status</td>
+    <td><b>↳</b> Network or HTTP error</td>
+  </tr>
+  <tr>
+    <td><b>05</b> <strong>Validate the response</strong><br>CryoJSON parses the body. The interceptor checks business rules.</td>
+    <td><b>↳</b> Invalid JSON or failed business check</td>
+  </tr>
+  <tr>
+    <td><b>06</b> <strong>Select and convert</strong><br>The interceptor selects the data. The read method determines its type.</td>
+    <td><b>↳</b> Selection or conversion failed</td>
+  </tr>
+  <tr>
+    <td><strong>✓ Return the requested value</strong><br>Async return or success callback</td>
+    <td><strong>✕ Report the error</strong><br>Throw or invoke the failure callback</td>
+  </tr>
+</table>
+
+[HTML flowchart](assets/request-flow.html#en) · Download and open in a browser for the styled diagram.
+
+You can [read the same `CryoResult` multiple times](#reading-values) without resending the request. CryoJSON handles model decoding.
+
+- **[Duplicate requests](#sharing-and-cancellation)** can share an identical in-flight request with `.share`. With `.reject`, the new request fails with `.duplicate`.
+- **HTTP 401** can trigger one retry if credential refresh is enabled and succeeds.
+- **Full responses** from `rawJSON()` and `fullJSON()` both require a successful HTTP status. Only `fullJSON()` requires business validation.
 
 ## Organizing endpoints
 

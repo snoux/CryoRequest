@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CryoRequest · 网络请求流程</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  color-scheme: dark;
+  --ice: #72e5f8;
+  --ink: #edf7ff;
+  --good: #59e3b6;
+  --bad: #ff9fa6;
+  --branch: #c6b5ff;
+  --gap: 32px;
+}
+body {
+  margin: 0;
+  background: #071222;
+  font: 16px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #b8cde2;
+}
+main {
+  margin: 0 auto;
+  max-width: 980px;
+  padding: clamp(16px, 4vw, 40px);
+  background: linear-gradient(#9ac5eb09 1px, transparent 1px),
+              linear-gradient(90deg, #9ac5eb09 1px, transparent 1px), #0c1b30;
+  background-size: 28px 28px;
+}
+#en:not(:target), #en:target ~ #zh { display: none }
+section { scroll-margin-top: 40px }
+header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding-bottom: 20px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid #35516c;
+}
+h1 { font-size: 26px; color: var(--ink); margin: 0 auto 0 0 }
+h1::before { content: "⬡"; color: var(--ice); margin-right: 10px }
+p { margin: 0; font-weight: 500 }
+a { color: var(--ice); text-underline-offset: 4px; font-size: 15px }
+table, tbody { display: block }
+td {
+  display: block;
+  position: relative;
+  padding: 15px 20px;
+  border: 1px solid #35516c;
+  border-radius: 15px;
+  background: #142940;
+  align-content: center;
+}
+strong { color: var(--ink); font-size: 19px; line-height: 1.8 }
+code { color: var(--ice); font: 600 .95em ui-monospace, Menlo, Consolas, monospace }
+@media (max-width: 720px) {
+  header { flex-wrap: wrap; gap: 6px; margin-bottom: 18px; padding-bottom: 14px }
+  header p { order: 3; width: 100% }
+  body { font-size: 15px }
+  td { padding: 12px }
+  strong { font-size: 17px }
+}
+tr {
+  display: grid;
+  grid-template-columns: 59fr 35fr;
+  column-gap: 7%;
+  position: relative;
+}
+tr + tr { margin-top: var(--gap) }
+td:first-child { padding-left: 80px }
+tr:first-child td { background: linear-gradient(110deg, #12364a, #12243b); border-color: #317085 }
+td:first-child b {
+  position: absolute;
+  left: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  line-height: 44px;
+  border-radius: 12px;
+  text-align: center;
+  background: #203b53;
+  color: var(--ice);
+  font-variant-numeric: tabular-nums;
+}
+tr:nth-child(n+5) td:first-child b { background: #2d3354; color: var(--branch) }
+tr + tr td:first-child::before {
+  content: "↓";
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  transform: translate(-50%, -100%);
+  color: var(--ice);
+  line-height: var(--gap);
+  font-size: 27px;
+}
+tr:nth-child(n+6) td:first-child::before { color: var(--good) }
+tr:is(:nth-child(5), :nth-child(6)) td:first-child::after {
+  content: "通过";
+  position: absolute;
+  left: calc(50% + 19px);
+  top: calc(-1px - var(--gap));
+  font-size: 14px;
+  font-weight: 600;
+  line-height: var(--gap);
+  color: var(--ice);
+}
+#en tr:is(:nth-child(5), :nth-child(6)) td:first-child::after { content: "Pass" }
+tr:nth-child(6) td:first-child::after { color: var(--good) }
+tr:not(:first-child,:last-child) td + td {
+  border: none;
+  background: transparent;
+  color: var(--bad);
+  font-weight: 500;
+  padding: 0 0 0 18px;
+}
+td + td b { display: none }
+td + td code { color: inherit }
+tr:not(:first-child,:last-child) td + td::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 0;
+  height: calc(100% + var(--gap));
+  border-left: 2px solid;
+}
+tr:nth-child(2) td + td::before { top: 50%; height: calc(50% + var(--gap)) }
+tr:not(:first-child,:last-child) td + td::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  transform: translate(-50%, -50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bad);
+}
+tr:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 58.37%;
+  top: 50%;
+  width: 7%;
+  border-top: 2px dashed var(--bad);
+}
+tr:first-child::after { border-top: 2px solid var(--ice) }
+tr:first-child td + td { padding-left: 14px; color: var(--ice) }
+tr:last-child td:first-child { padding-left: 24px; background: #103632; border-color: #288b79 }
+tr:last-child td + td { background: #342434; border-color: #9d535e; margin-left: -16px }
+tr:last-child strong { color: var(--good) }
+tr:last-child td + td strong { color: var(--bad) }
+@media (max-width: 720px) {
+  tr { display: block }
+  td:first-child { padding-left: 58px }
+  td:first-child b { left: 12px; width: 34px; line-height: 34px; border-radius: 8px }
+  tr:not(:last-child)::after, tr:not(:first-child,:last-child) td + td::before,
+  tr:not(:first-child,:last-child) td + td::after { display: none }
+  tr:first-child td + td, tr:not(:first-child,:last-child) td + td {
+    background: none;
+    border: none;
+    padding: 7px 0 0 12px;
+    font-size: 14px;
+  }
+  td + td b { display: inline; background: none; color: inherit }
+  tr:last-child td + td { margin: 10px 0 0; padding-left: 24px }
+}
+</style>
+</head>
+<body>
+<main>
+<section id="en" lang="en">
+<header><h1>CryoRequest</h1><p>HTTP request  /  Standard JSON response</p><a href="#zh" lang="zh-Hans">简体中文</a></header>
+<table>
+  <tr>
+    <td><b>01</b> <strong>Start a request</strong><br><code>request</code> encodes parameters synchronously</td>
+    <td>→ Return <code>CryoResult</code><br>Read the same result multiple times</td>
+  </tr>
+  <tr>
+    <td><b>02</b> <strong>Prepare asynchronously</strong><br>Load credentials, adapt and sign as configured</td>
+    <td><b>↳</b> Preparation failed</td>
+  </tr>
+  <tr>
+    <td><b>03</b> <strong>Send or share</strong><br>Send a new request or use <code>.share</code> to join a matching one</td>
+    <td><b>↳</b> <code>.reject</code> blocked a duplicate</td>
+  </tr>
+  <tr>
+    <td><b>04</b> <strong>Check the HTTP response</strong><br>Continue on successful transport and a final 2xx status</td>
+    <td><b>↳</b> Network or HTTP error</td>
+  </tr>
+  <tr>
+    <td><b>05</b> <strong>Validate the response</strong><br>CryoJSON parses the body. The interceptor checks business rules.</td>
+    <td><b>↳</b> Invalid JSON or failed business check</td>
+  </tr>
+  <tr>
+    <td><b>06</b> <strong>Select and convert</strong><br>The interceptor selects the data. The read method determines its type.</td>
+    <td><b>↳</b> Selection or conversion failed</td>
+  </tr>
+  <tr>
+    <td><strong>✓ Return the requested value</strong><br>Async return or success callback</td>
+    <td><strong>✕ Report the error</strong><br>Throw or invoke the failure callback</td>
+  </tr>
+</table>
+</section>
+<section id="zh" lang="zh-Hans">
+<header><h1>CryoRequest</h1><p>普通请求  /  标准 JSON 响应</p><a href="#en" lang="en">English</a></header>
+<table>
+  <tr>
+    <td><b>01</b> <strong>发起请求</strong><br><code>request</code> 同步编码参数</td>
+    <td>→ 返回 <code>CryoResult</code><br>可多次读取同一结果</td>
+  </tr>
+  <tr>
+    <td><b>02</b> <strong>异步准备请求</strong><br>按配置加载凭证、调整请求并签名</td>
+    <td><b>↳</b> 请求准备失败</td>
+  </tr>
+  <tr>
+    <td><b>03</b> <strong>发送或复用请求</strong><br>默认发送新请求，<code>.share</code> 可复用相同请求</td>
+    <td><b>↳</b> <code>.reject</code> 拒绝重复请求</td>
+  </tr>
+  <tr>
+    <td><b>04</b> <strong>检查传输结果和 HTTP 状态</strong><br>传输成功且最终状态码为 2xx 才继续</td>
+    <td><b>↳</b> 网络或 HTTP 错误</td>
+  </tr>
+  <tr>
+    <td><b>05</b> <strong>校验业务结果</strong><br>CryoJSON 解析响应，拦截器检查业务规则</td>
+    <td><b>↳</b> 解析失败或业务未通过</td>
+  </tr>
+  <tr>
+    <td><b>06</b> <strong>提取数据并按需转换</strong><br>拦截器提取数据，读取方法决定返回类型</td>
+    <td><b>↳</b> 提取或转换失败</td>
+  </tr>
+  <tr>
+    <td><strong>✓ 返回结果给调用方</strong><br>异步返回值或成功回调</td>
+    <td><strong>✕ 向调用方报告错误</strong><br>抛出错误或触发失败回调</td>
+  </tr>
+</table>
+</section>
+</main>
+</body>
+</html>
