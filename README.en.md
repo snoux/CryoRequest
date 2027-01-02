@@ -111,20 +111,20 @@ flowchart TB
     accTitle: CryoRequest · Request lifecycle
     accDescr: The request returns a CryoResult. Each read delivers the requested value after transport and business checks, or reports an error.
 
-    Request("01　Start a request<br/>Encode parameters<br/>synchronously"):::entry --> Prepare("02　Async preparation<br/>Apply credentials and<br/>sign if configured"):::step
-    Request --> Handle("Return CryoResult<br/>One result, multiple reads"):::entry
-    Prepare --> Send("03　Send or share<br/>Send a new request<br/>or join with .share"):::step
-    Send --> HTTP("04　Check the response<br/>Successful transfer<br/>and final 2xx status"):::step
-    HTTP -->|Pass| Validate("05　Check business rules<br/>CryoJSON parses the body<br/>The interceptor validates it"):::select
-    Validate -->|Pass| Read("06　Select and convert<br/>The interceptor selects data<br/>The reader sets the type"):::select
-    Read --> Result("✓　Deliver the result<br/>Async return or<br/>success callback"):::success
+    Request("01 Start request<br/>Encode inputs<br/>synchronously"):::entry --> Prepare("02 Async setup<br/>Optional auth<br/>and signing"):::step
+    Request --> Handle("Return<br/>CryoResult<br/>Multiple reads"):::entry
+    Prepare --> Send("03 Send or join<br/>Reuse with<br/>.share"):::step
+    Send --> HTTP("04 Check HTTP<br/>Transfer OK<br/>Final status 2xx"):::step
+    HTTP -->|Pass| Validate("05 Check rules<br/>Parse JSON and<br/>validate with<br/>the interceptor"):::select
+    Validate -->|Pass| Read("06 Read data<br/>Select data and<br/>convert to the<br/>requested type"):::select
+    Read --> Result("✓ Return value<br/>Async result or<br/>callback"):::success
 
     Prepare -.->|"Preparation failed"| E1(( )):::reason
-    Send -.->|".reject blocked a duplicate"| E2(( )):::reason
-    HTTP -.->|"Network or HTTP error"| E3(( )):::reason
-    Validate -.->|"Invalid JSON or<br/>failed business check"| E4(( )):::reason
-    Read -.->|"Selection or conversion failed"| Failure
-    E1 --- E2 --- E3 --- E4 --> Failure("✕　Report the error<br/>Throw or invoke<br/>the failure callback"):::error
+    Send -.->|".reject blocked<br/>a duplicate"| E2(( )):::reason
+    HTTP -.->|"Network or<br/>HTTP error"| E3(( )):::reason
+    Validate -.->|"Invalid JSON or<br/>failed check"| E4(( )):::reason
+    Read -.->|"Selection or<br/>conversion failed"| Failure
+    E1 --- E2 --- E3 --- E4 --> Failure("✕ Report error<br/>Throw or call<br/>failure handler"):::error
 
     Handle ~~~ E1
     linkStyle 0,1,2,3,4 stroke:#32AAC5,stroke-width:2px

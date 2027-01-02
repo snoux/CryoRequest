@@ -117,20 +117,20 @@ flowchart TB
     accTitle: CryoRequest · 网络请求流程
     accDescr: 发起请求时返回 CryoResult。通过网络和业务校验后向调用方交付读取结果，任一步骤失败则报告错误。
 
-    Request("01　发起请求<br/>request 同步编码参数"):::entry --> Prepare("02　异步准备请求<br/>按配置加载凭证并签名"):::step
-    Request --> Handle("返回 CryoResult<br/>可多次读取同一结果"):::entry
-    Prepare --> Send("03　发送或复用请求<br/>可用 .share 共享传输"):::step
-    Send --> HTTP("04　检查网络与 HTTP<br/>传输成功，最终返回 2xx"):::step
-    HTTP -->|通过| Validate("05　校验业务结果<br/>CryoJSON 解析响应<br/>拦截器检查业务规则"):::select
-    Validate -->|通过| Read("06　提取并按需转换<br/>拦截器提取目标数据<br/>读取方法决定返回类型"):::select
-    Read --> Result("✓　返回结果给调用方<br/>异步返回值或成功回调"):::success
+    Request("01 发起请求<br/>同步编码参数"):::entry --> Prepare("02 异步准备<br/>按需加载凭证<br/>并签名"):::step
+    Request --> Handle("返回 CryoResult<br/>可多次读取"):::entry
+    Prepare --> Send("03 发送请求<br/>.share 可复用"):::step
+    Send --> HTTP("04 检查响应<br/>传输成功<br/>HTTP 2xx"):::step
+    HTTP -->|通过| Validate("05 业务校验<br/>CryoJSON 解析<br/>拦截器校验"):::select
+    Validate -->|通过| Read("06 提取与转换<br/>拦截器选取数据<br/>按目标类型转换"):::select
+    Read --> Result("✓ 返回结果<br/>异步返回值<br/>或成功回调"):::success
 
     Prepare -.->|"请求准备失败"| E1(( )):::reason
-    Send -.->|".reject 拒绝重复请求"| E2(( )):::reason
+    Send -.->|".reject 拒绝<br/>重复请求"| E2(( )):::reason
     HTTP -.->|"网络或 HTTP 错误"| E3(( )):::reason
-    Validate -.->|"解析失败或业务未通过"| E4(( )):::reason
+    Validate -.->|"解析失败或<br/>业务未通过"| E4(( )):::reason
     Read -.->|"提取或转换失败"| Failure
-    E1 --- E2 --- E3 --- E4 --> Failure("✕　向调用方报告错误<br/>抛出错误或触发失败回调"):::error
+    E1 --- E2 --- E3 --- E4 --> Failure("✕ 报告错误<br/>抛出错误<br/>或失败回调"):::error
 
     Handle ~~~ E1
     linkStyle 0,1,2,3,4 stroke:#32AAC5,stroke-width:2px
