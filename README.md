@@ -112,67 +112,7 @@ struct ContentView: View {
 
 下图预览接入 CryoJSON 后的普通 JSON 请求。沿左侧向下看，任一步失败都会直接进入错误处理。
 
-```mermaid
-block-beta
-    columns 5
-    Start("调用方发起请求"):5
-    space:5
-    Build("01 构建请求<br/>编码参数，按配置加载凭证并签名"):2 space SetupError("请求准备失败"):2
-    space:5
-    Send("02 异步发送请求<br/>发送新请求或复用进行中的请求"):2 space Duplicate("重复请求被拒绝"):2
-    space:5
-    Receive("03 接收服务器响应<br/>等待网络传输完成"):2 space NetworkError("连接失败或请求超时"):2
-    space:5
-    HTTP("04 检查网络与 HTTP 状态<br/>传输成功且最终状态码为 2xx"):2 space HTTPError("响应无效或 HTTP 错误"):2
-    space:5
-    Validate("05 校验业务结果<br/>CryoJSON 解析响应，拦截器校验业务码"):2 space BusinessError("解析失败或业务未通过"):2
-    space:5
-    Select("06 提取目标数据<br/>拦截器按配置选取需要的数据"):2 space SelectionError("数据提取失败"):2
-    space:5
-    Convert("07 按需转换数据<br/>CryoJSON 按读取方式取值或解码模型"):2 space ConversionError("类型转换或模型解码失败"):2
-    space:5
-    Result("✓ 返回请求结果<br/>交付所需的数据或模型"):2 space Failure("✕ 统一错误处理<br/>报告失败原因"):2
-    space:5
-    Caller("调用方接收结果<br/>使用 async/await 等待结果，或通过闭包接收成功与失败通知"):5
-
-    Start --> Build
-    Build --> Send
-    Send --> Receive
-    Receive --> HTTP
-    HTTP -- "通过" --> Validate
-    Validate -- "通过" --> Select
-    Select --> Convert
-    Convert --> Result
-    Build --> SetupError
-    Send --> Duplicate
-    Receive --> NetworkError
-    HTTP --> HTTPError
-    Validate --> BusinessError
-    Select --> SelectionError
-    Convert --> ConversionError
-    SetupError --- Duplicate
-    Duplicate --- NetworkError
-    NetworkError --- HTTPError
-    HTTPError --- BusinessError
-    BusinessError --- SelectionError
-    SelectionError --- ConversionError
-    ConversionError --> Failure
-    Result --> Caller
-    Failure --> Caller
-
-    classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
-    classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
-    classDef select fill:#242D4C,stroke:#9786DD,color:#F3EEFF
-    classDef success fill:#103632,stroke:#28B788,color:#79F1C7
-    classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
-    classDef reason fill:#342434,stroke:#A95867,color:#FFB3BA
-    class Start,Caller entry
-    class Build,Send,Receive,HTTP step
-    class Validate,Select,Convert select
-    class Result success
-    class Failure error
-    class SetupError,Duplicate,NetworkError,HTTPError,BusinessError,SelectionError,ConversionError reason
-```
+![调用方发起请求 → 构建请求 → 异步发送请求 → 接收服务器响应 → 检查网络与 HTTP 状态 → 校验业务结果 → 提取目标数据 → 按需转换数据 → 调用方接收结果。任一步失败都会向调用方报告错误。](assets/request-flow-zh.svg)
 
 调用 `request(endpoint)` 会启动请求并同步返回 `CryoResult`。下单、删除等操作应等用户确认后再调用。通过同一个 `CryoResult` [多次读取](#取值)不会重复发送请求。
 

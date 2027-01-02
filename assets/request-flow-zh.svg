@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="1200" viewBox="0 0 860 1200" role="img" aria-labelledby="title desc">
+<title id="title">CryoRequest · 普通请求　/　JSON 响应</title>
+<desc id="desc">调用方发起请求 → 构建请求 → 异步发送请求 → 接收服务器响应 → 检查网络与 HTTP 状态 → 校验业务结果 → 提取目标数据 → 按需转换数据 → 调用方接收结果。任一步失败都会向调用方报告错误。</desc>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif }
+</style>
+<rect width="860" height="1200" fill="#0c192b"/>
+<text x="42" y="61" text-anchor="start" font-size="26" fill="#eef6ff" font-weight="700">CryoRequest</text>
+<text x="818" y="60" text-anchor="end" font-size="16" fill="#a9bed8" font-weight="500">普通请求　/　JSON 响应</text>
+<rect x="42" y="93" width="776" height="60" rx="13" fill="#103146" stroke="#367b95"/>
+<text x="430" y="130" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">调用方发起请求</text>
+<path d="M549 222V958m-5 -5 5 5 5 -5" fill="none" stroke="#ff939f" stroke-width="2"/>
+<path d="M259 156V176m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<rect x="42" y="179" width="434" height="86" rx="13" fill="#142940" stroke="#365371"/>
+<rect x="57" y="205" width="34" height="34" rx="8" fill="#203c55" stroke="#203c55"/>
+<text x="74" y="228" text-anchor="middle" font-size="16" fill="#62dbfb" font-weight="700">01</text>
+<text x="259" y="217" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">构建请求</text>
+<text x="259" y="246" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">编码参数，按配置加载凭证并签名</text>
+<path d="M476 222H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="228" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">请求准备失败</text>
+<path d="M259 268V288m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<rect x="42" y="291" width="434" height="86" rx="13" fill="#142940" stroke="#365371"/>
+<rect x="57" y="317" width="34" height="34" rx="8" fill="#203c55" stroke="#203c55"/>
+<text x="74" y="340" text-anchor="middle" font-size="16" fill="#62dbfb" font-weight="700">02</text>
+<text x="259" y="329" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">异步发送请求</text>
+<text x="259" y="358" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">发送新请求或复用进行中的请求</text>
+<path d="M476 334H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="340" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">重复请求被拒绝</text>
+<path d="M259 380V400m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<rect x="42" y="403" width="434" height="86" rx="13" fill="#142940" stroke="#365371"/>
+<rect x="57" y="429" width="34" height="34" rx="8" fill="#203c55" stroke="#203c55"/>
+<text x="74" y="452" text-anchor="middle" font-size="16" fill="#62dbfb" font-weight="700">03</text>
+<text x="259" y="441" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">接收服务器响应</text>
+<text x="259" y="470" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">等待网络传输完成</text>
+<path d="M476 446H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="452" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">连接失败或请求超时</text>
+<path d="M259 492V512m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<rect x="42" y="515" width="434" height="86" rx="13" fill="#142940" stroke="#365371"/>
+<rect x="57" y="541" width="34" height="34" rx="8" fill="#203c55" stroke="#203c55"/>
+<text x="74" y="564" text-anchor="middle" font-size="16" fill="#62dbfb" font-weight="700">04</text>
+<text x="259" y="553" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">检查网络与 HTTP 状态</text>
+<text x="259" y="582" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">传输成功且最终状态码为 2xx</text>
+<path d="M476 558H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="564" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">响应无效或 HTTP 错误</text>
+<path d="M259 604V624m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<text x="295" y="619" text-anchor="middle" font-size="14" fill="#58e4b7" font-weight="500">通过</text>
+<rect x="42" y="627" width="434" height="86" rx="13" fill="#202a46" stroke="#655e93"/>
+<rect x="57" y="653" width="34" height="34" rx="8" fill="#363961" stroke="#363961"/>
+<text x="74" y="676" text-anchor="middle" font-size="16" fill="#d0bdff" font-weight="700">05</text>
+<text x="259" y="665" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">校验业务结果</text>
+<text x="259" y="694" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">CryoJSON 解析响应，拦截器校验业务码</text>
+<path d="M476 670H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="676" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">解析失败或业务未通过</text>
+<path d="M259 716V736m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<text x="295" y="731" text-anchor="middle" font-size="14" fill="#58e4b7" font-weight="500">通过</text>
+<rect x="42" y="739" width="434" height="86" rx="13" fill="#202a46" stroke="#655e93"/>
+<rect x="57" y="765" width="34" height="34" rx="8" fill="#363961" stroke="#363961"/>
+<text x="74" y="788" text-anchor="middle" font-size="16" fill="#d0bdff" font-weight="700">06</text>
+<text x="259" y="777" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">提取目标数据</text>
+<text x="259" y="806" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">拦截器按配置选取需要的数据</text>
+<path d="M476 782H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="788" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">数据提取失败</text>
+<path d="M259 828V848m-5 -5 5 5 5 -5" fill="none" stroke="#62dbfb" stroke-width="2"/>
+<rect x="42" y="851" width="434" height="86" rx="13" fill="#202a46" stroke="#655e93"/>
+<rect x="57" y="877" width="34" height="34" rx="8" fill="#363961" stroke="#363961"/>
+<text x="74" y="900" text-anchor="middle" font-size="16" fill="#d0bdff" font-weight="700">07</text>
+<text x="259" y="889" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">按需转换数据</text>
+<text x="259" y="918" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">CryoJSON 按读取方式取值或解码模型</text>
+<path d="M476 894H549" stroke="#d57687" stroke-dasharray="6 4" stroke-width="2"/>
+<text x="576" y="900" text-anchor="start" font-size="17" fill="#ffb1b8" font-weight="600">类型转换或模型解码失败</text>
+<path d="M259 939V957m-5 -5 5 5 5 -5" fill="none" stroke="#58e4b7" stroke-width="2"/>
+<rect x="42" y="961" width="434" height="85" rx="13" fill="#103932" stroke="#288773"/>
+<rect x="529" y="961" width="289" height="85" rx="13" fill="#392533" stroke="#a85f71"/>
+<text x="259" y="997" text-anchor="middle" font-size="20" fill="#58e4b7" font-weight="700">✓ 返回请求结果</text>
+<text x="259" y="1026" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">交付所需的数据或模型</text>
+<text x="559" y="997" text-anchor="start" font-size="20" fill="#ff939f" font-weight="700">✕ 统一错误处理</text>
+<text x="559" y="1026" text-anchor="start" font-size="16" fill="#bbcee1" font-weight="400">报告失败原因</text>
+<path d="M259 1056V1080m-5 -5 5 5 5 -5" fill="none" stroke="#58e4b7" stroke-width="2"/>
+<path d="M674 1056V1080m-5 -5 5 5 5 -5" fill="none" stroke="#ff939f" stroke-width="2"/>
+<rect x="42" y="1084" width="776" height="84" rx="13" fill="#103146" stroke="#367b95"/>
+<text x="430" y="1119" text-anchor="middle" font-size="20" fill="#eef6ff" font-weight="700">调用方接收结果</text>
+<text x="430" y="1148" text-anchor="middle" font-size="16" fill="#bbcee1" font-weight="400">使用 async/await 等待结果，或通过闭包接收成功与失败通知</text>
+</svg>

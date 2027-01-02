@@ -106,67 +106,7 @@ struct ContentView: View {
 
 This preview shows a standard JSON request with CryoJSON. Follow the steps on the left. A failure at any step goes straight to error handling.
 
-```mermaid
-block-beta
-    columns 5
-    Start("Caller starts the request"):5
-    space:5
-    Build("01 Build the request<br/>Encode parameters and apply configured auth"):2 space SetupError("Request setup failed"):2
-    space:5
-    Send("02 Send asynchronously<br/>Send or reuse an in-flight request"):2 space Duplicate("Duplicate rejected"):2
-    space:5
-    Receive("03 Receive the response<br/>Wait for the transfer to complete"):2 space NetworkError("Connection failed or timed out"):2
-    space:5
-    HTTP("04 Check transport and HTTP status<br/>Transfer succeeded with a final 2xx"):2 space HTTPError("Invalid response or HTTP error"):2
-    space:5
-    Validate("05 Check business rules<br/>The interceptor checks the parsed JSON"):2 space BusinessError("Invalid JSON or business error"):2
-    space:5
-    Select("06 Select the payload<br/>The interceptor extracts the requested data"):2 space SelectionError("Extraction failed"):2
-    space:5
-    Convert("07 Convert as needed<br/>CryoJSON reads values or decodes models"):2 space ConversionError("Conversion or decoding failed"):2
-    space:5
-    Result("✓ Return the result<br/>Deliver the requested data or model"):2 space Failure("✕ Handle errors<br/>Report the cause"):2
-    space:5
-    Caller("Caller receives the result<br/>Use async/await or a completion handler to receive the value or error"):5
-
-    Start --> Build
-    Build --> Send
-    Send --> Receive
-    Receive --> HTTP
-    HTTP -- "Pass" --> Validate
-    Validate -- "Pass" --> Select
-    Select --> Convert
-    Convert --> Result
-    Build --> SetupError
-    Send --> Duplicate
-    Receive --> NetworkError
-    HTTP --> HTTPError
-    Validate --> BusinessError
-    Select --> SelectionError
-    Convert --> ConversionError
-    SetupError --- Duplicate
-    Duplicate --- NetworkError
-    NetworkError --- HTTPError
-    HTTPError --- BusinessError
-    BusinessError --- SelectionError
-    SelectionError --- ConversionError
-    ConversionError --> Failure
-    Result --> Caller
-    Failure --> Caller
-
-    classDef entry fill:#12364A,stroke:#38A9C4,color:#EAF9FF
-    classDef step fill:#142940,stroke:#477DA3,color:#EAF4FF
-    classDef select fill:#242D4C,stroke:#9786DD,color:#F3EEFF
-    classDef success fill:#103632,stroke:#28B788,color:#79F1C7
-    classDef error fill:#392636,stroke:#DF7080,color:#FFB9BE
-    classDef reason fill:#342434,stroke:#A95867,color:#FFB3BA
-    class Start,Caller entry
-    class Build,Send,Receive,HTTP step
-    class Validate,Select,Convert select
-    class Result success
-    class Failure error
-    class SetupError,Duplicate,NetworkError,HTTPError,BusinessError,SelectionError,ConversionError reason
-```
+![Caller starts the request → Build the request → Send asynchronously → Receive the response → Check transport and HTTP status → Check business rules → Select the payload → Convert as needed → Caller receives the result. Any failure is reported to the caller.](assets/request-flow-en.svg)
 
 Calling `request(endpoint)` starts the request and returns a `CryoResult` synchronously. For orders or deletions, wait for confirmation before calling it. You can [read the same result multiple times](#reading-values) without resending the request.
 
